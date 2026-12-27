@@ -46,6 +46,9 @@ crashlytics-build.properties
 builds/*
 !builds/.gitkeep
 tools/.asr-venv/
+__pycache__/
+*.pyc
+*.pyo
 *.old.*
 *.apk
 *.aab
