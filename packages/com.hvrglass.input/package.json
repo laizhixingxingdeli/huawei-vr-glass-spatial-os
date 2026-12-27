@@ -1,0 +1,21 @@
+{
+  "name": "com.hvrglass.input",
+  "version": "1.0.0",
+  "displayName": "HVR Glass - Unified 3DoF/6DoF Input",
+  "description": "Unified 3DoF & 6DoF input abstraction, ergonomic neck/elbow kinematics for 3DoF controllers, desktop mouse/keyboard VR simulator, and laser ray interaction for Huawei VR Glass PCVR.",
+  "unity": "2021.3",
+  "dependencies": {
+    "com.hvrglass.core": "1.0.0"
+  },
+  "keywords": [
+    "huawei",
+    "vr-glass",
+    "input",
+    "3dof",
+    "6dof",
+    "openxr"
+  ],
+  "author": {
+    "name": "VR Workspace Framework"
+  }
+}

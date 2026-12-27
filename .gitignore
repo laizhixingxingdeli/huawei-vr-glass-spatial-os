@@ -1,0 +1,75 @@
+# =============================================================================
+# Huawei VR Glass PCVR Multi-App Monorepo (.gitignore)
+# Applies to all Unity apps inside apps/*
+# =============================================================================
+
+# Unity generated folders (matched at any depth under apps/*/)
+[Ll]ibrary/
+[Tt]emp/
+[Oo]bj/
+[Bb]uild/
+[Bb]uilds/
+[Ll]ogs/
+[Uu]ser[Ss]ettings/
+[Mm]emoryCaptures/
+[Rr]ecordings/
+
+# Asset meta noise should NEVER be ignored inside Unity packages/apps,
+# EXCEPT for ignored directories above.
+
+# Rider / Visual Studio / VS Code generated project files
+.vs/
+.idea/
+.gradle/
+ExportedObj/
+.consulo/
+*.csproj
+*.unityproj
+*.sln
+*.suo
+*.tmp
+*.user
+*.userprefs
+*.pidb
+*.booproj
+*.svd
+*.pdb
+*.mdb
+*.opendb
+*.VC.db
+
+# Unity Crashlytics & Sysinfo
+sysinfo.txt
+crashlytics-build.properties
+
+# Build outputs & packaged artifacts
+builds/*
+!builds/.gitkeep
+tools/.asr-venv/
+*.old.*
+*.apk
+*.aab
+*.unitypackage
+*.app
+
+# Downloaded third-party vendor binaries / installers in sdks/
+sdks/*.exe
+sdks/*.zip
+sdks/*.7z
+sdks/*.rar
+!sdks/README.md
+
+# Third-party NuGet SDK bloat (WebView2 SDK ~48MB; restore via NuGet if rebuilding hvr_vr_browser.dll)
+native/hvr-vr-browser/third_party/webview2/
+
+# Local secrets, API keys, cookies, runtime logs & live telemetry
+config/hvr_ai_assistant.json
+.env
+*.log
+*telemetry*.json
+*cookies*.txt
+
+# OS files
+.DS_Store
+Thumbs.db
+Desktop.ini

@@ -1,0 +1,8 @@
+{
+    "slug":  "vr-playground",
+    "displayName":  "HVR Glass Sandbox",
+    "namespace":  "HvrApps.VrPlayground",
+    "assembly":  "HvrApps.VrPlayground.Runtime",
+    "target":  "Huawei VR Glass (PCVR / Windows x64 / OpenXR 3DoF+6DoF)",
+    "createdAt":  "2026-12-26 13:59"
+}

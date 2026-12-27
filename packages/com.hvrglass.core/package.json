@@ -1,0 +1,17 @@
+{
+  "name": "com.hvrglass.core",
+  "version": "1.0.0",
+  "displayName": "HVR Glass - Core Runtime",
+  "description": "Core lifecycle, 3200x1600@90Hz display governor, 3DoF/6DoF capability detector, comfort scene transitions, and service locator for Huawei VR Glass PCVR applications.",
+  "unity": "2021.3",
+  "keywords": [
+    "huawei",
+    "vr-glass",
+    "pcvr",
+    "openxr",
+    "core"
+  ],
+  "author": {
+    "name": "VR Workspace Framework"
+  }
+}

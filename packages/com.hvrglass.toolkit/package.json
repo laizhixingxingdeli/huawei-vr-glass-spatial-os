@@ -1,0 +1,22 @@
+{
+  "name": "com.hvrglass.toolkit",
+  "version": "1.0.0",
+  "displayName": "HVR Glass - Editor Setup & Build Toolkit",
+  "description": "Unity Editor automation menus for Huawei VR Glass PCVR: 1-click ProjectSettings optimization, OpenXR installer, starter VR scene generator, and Windows x64 build pipeline.",
+  "unity": "2021.3",
+  "dependencies": {
+    "com.hvrglass.core": "1.0.0",
+    "com.hvrglass.input": "1.0.0",
+    "com.hvrglass.ui": "1.0.0"
+  },
+  "keywords": [
+    "huawei",
+    "vr-glass",
+    "editor",
+    "toolkit",
+    "scaffolding"
+  ],
+  "author": {
+    "name": "VR Workspace Framework"
+  }
+}

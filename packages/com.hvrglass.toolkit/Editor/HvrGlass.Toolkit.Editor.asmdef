@@ -1,0 +1,21 @@
+{
+  "name": "HvrGlass.Toolkit.Editor",
+  "rootNamespace": "HvrGlass.Toolkit.Editor",
+  "references": [
+    "HvrGlass.Core",
+    "HvrGlass.Input",
+    "HvrGlass.UI",
+    "UnityEngine.UI"
+  ],
+  "includePlatforms": [
+    "Editor"
+  ],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": true,
+  "defineConstraints": [],
+  "versionDefines": [],
+  "noEngineReferences": false
+}

@@ -1,0 +1,8 @@
+{
+    "slug":  "vr-home",
+    "displayName":  "VR空间桌面",
+    "namespace":  "HvrApps.VrHome",
+    "assembly":  "HvrApps.VrHome.Runtime",
+    "target":  "Huawei VR Glass (PCVR / Windows x64 / OpenXR 3DoF+6DoF)",
+    "createdAt":  "2026-12-27 00:17"
+}

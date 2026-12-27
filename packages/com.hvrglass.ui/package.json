@@ -1,0 +1,22 @@
+{
+  "name": "com.hvrglass.ui",
+  "version": "1.0.0",
+  "displayName": "HVR Glass - Optical Sweet-Spot Spatial UI",
+  "description": "Ergonomic World-Space UI framework tuned for Huawei VR Glass 3200x1600 pancake optics: sweet-spot lazy-follow canvas, unified 3DoF/6DoF uGUI pointer bridge, spatial buttons, and 90Hz diagnostics HUD.",
+  "unity": "2021.3",
+  "dependencies": {
+    "com.hvrglass.core": "1.0.0",
+    "com.hvrglass.input": "1.0.0",
+    "com.unity.ugui": "1.0.0"
+  },
+  "keywords": [
+    "huawei",
+    "vr-glass",
+    "ui",
+    "spatial-ui",
+    "hud"
+  ],
+  "author": {
+    "name": "VR Workspace Framework"
+  }
+}

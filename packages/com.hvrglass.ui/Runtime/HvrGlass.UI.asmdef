@@ -1,0 +1,18 @@
+{
+  "name": "HvrGlass.UI",
+  "rootNamespace": "HvrGlass.UI",
+  "references": [
+    "HvrGlass.Core",
+    "HvrGlass.Input",
+    "UnityEngine.UI"
+  ],
+  "includePlatforms": [],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": true,
+  "defineConstraints": [],
+  "versionDefines": [],
+  "noEngineReferences": false
+}

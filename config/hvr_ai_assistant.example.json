@@ -1,0 +1,72 @@
+{
+  "comment": "HUAWEI VR Glass CV10 云端大模型 AI 语音与多模态视觉助手配置（0 显存占用，修改后立即热生效无需重启）",
+  "active_provider": "local_gateway",
+  "api_key": "",
+  "base_url": "http://127.0.0.1:8045/v1",
+  "model": "gemini-helium-medium",
+  "vision_provider": "local_gateway",
+  "vision_api_key": "",
+  "vision_base_url": "http://127.0.0.1:8045/v1",
+  "vision_model": "gemini-helium-medium",
+  "temperature": 0.35,
+  "max_tokens": "",
+  "timeout_seconds": 30,
+  "max_history_turns": 8,
+  "tts_enabled": true,
+  "tts_provider": "edge_neural",
+  "tts_voice": "zh-CN-XiaoxiaoNeural",
+  "tts_rate": "+10%",
+  "audio_ducking_ratio": 0.22,
+  "always_on_wake_enabled": true,
+  "wake_words": [
+    "小艺",
+    "你好小艺",
+    "小艺小艺",
+    "嗨小艺",
+    "眼镜助手"
+  ],
+  "presets": {
+    "local_gateway": {
+      "label": "本机 127.0.0.1:8045 聚合网关 (当前锁定: gemini-helium-medium 多模态 + Agent)",
+      "base_url": "http://127.0.0.1:8045/v1",
+      "model": "gemini-helium-medium",
+      "vision_model": "gemini-helium-medium",
+      "env_key": ""
+    },
+    "qwen": {
+      "label": "通义千问 DashScope (单 Key 同时支持对话控机 + 画面翻译/透视识图)",
+      "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+      "model": "qwen-plus",
+      "vision_model": "qwen-vl-max",
+      "env_key": ""
+    },
+    "gemini": {
+      "label": "Google Gemini (单 Key 同时支持对话控机 + 画面翻译/透视识图)",
+      "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+      "model": "gemini-2.5-flash",
+      "vision_model": "gemini-2.5-flash",
+      "env_key": ""
+    },
+    "openai": {
+      "label": "OpenAI GPT-4o (单 Key 同时支持对话控机 + 画面翻译/透视识图)",
+      "base_url": "https://api.openai.com/v1",
+      "model": "gpt-4o-mini",
+      "vision_model": "gpt-4o",
+      "env_key": ""
+    },
+    "deepseek": {
+      "label": "DeepSeek (高性价比对话与 Agent 控机；视觉识图可搭配配置 vision_provider 为 qwen/gemini)",
+      "base_url": "https://api.deepseek.com/v1",
+      "model": "deepseek-chat",
+      "vision_model": "",
+      "env_key": ""
+    },
+    "doubao": {
+      "label": "字节豆包 / 火山方舟 (将 model / vision_model 填为你的推理接入点 ep-xxxx 或模型名)",
+      "base_url": "https://ark.cn-beijing.volces.com/api/v3",
+      "model": "doubao-1-5-pro-32k-250115",
+      "vision_model": "doubao-1-5-vision-pro-32k-250115",
+      "env_key": ""
+    }
+  }
+}

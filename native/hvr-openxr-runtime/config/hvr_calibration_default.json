@@ -1,0 +1,23 @@
+{
+  "module_name": "Par-CG012-Default",
+  "stereo_camera": {
+    "usb_vid": "12D1",
+    "usb_pid": "3A09",
+    "width": 640,
+    "height": 480,
+    "fps": 60,
+    "delay_cam_to_imu_sec": -0.029865,
+    "left_intrinsics_fx_fy_cx_cy": [235.6933, 235.7249, 319.5595, 246.0510],
+    "left_distortion_kb4": [0.2462, -0.1985, 0.0757, -0.0126],
+    "right_intrinsics_fx_fy_cx_cy": [234.2281, 234.2281, 320.0301, 242.2163],
+    "right_distortion_kb4": [-0.1859, -0.1859, 0.0662, -0.0103]
+  },
+  "imu": {
+    "sample_rate_hz": 1000.0,
+    "gravity_m_s2": 9.80665,
+    "gyro_bias_rad_s": [-0.00329, -0.00878, 0.00596],
+    "accel_bias_m_s2": [-0.23805, 0.03809, -0.07180],
+    "gyro_noise_sigma": 0.000255,
+    "accel_noise_sigma": 0.0030
+  }
+}

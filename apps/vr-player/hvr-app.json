@@ -1,0 +1,8 @@
+{
+    "slug":  "vr-player",
+    "displayName":  "VR视频播放器",
+    "namespace":  "HvrApps.VrPlayer",
+    "assembly":  "HvrApps.VrPlayer.Runtime",
+    "target":  "Huawei VR Glass (PCVR / Windows x64 / OpenXR 3DoF+6DoF)",
+    "createdAt":  "2026-12-26 20:00"
+}
