@@ -85,21 +85,21 @@
 <table>
   <tr>
     <td width="50%" align="center">
-      <img src="docs/assets/ui-control-island.png" alt="一级快捷控制浮岛与播放控制栏" width="100%" /><br />
+      <img src="docs/assets/ui-control-island.jpg" alt="一级快捷控制浮岛与播放控制栏" width="100%" /><br />
       <sub><b>一级快捷控制浮岛 &amp; 曲面影院控制栏</b><br />影院熄灯 · 实景透视 · 躺看模式 · 免唤醒语音 · 亮度/音量 · 双目标定入口</sub>
     </td>
     <td width="50%" align="center">
-      <img src="docs/assets/ui-settings-optics.png" alt="二级设置：硬件与标定" width="100%" /><br />
+      <img src="docs/assets/ui-settings-optics.jpg" alt="二级设置：硬件与标定" width="100%" /><br />
       <sub><b>二级设置 · 硬件与光学标定</b><br />4 步双目黄金标定向导 · 动态 GPU 超采样 · IPD · 短焦反畸变 · 6DoF 精校</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center">
-      <img src="docs/assets/ui-settings-stereo.png" alt="二级设置：3D 与立体" width="100%" /><br />
+      <img src="docs/assets/ui-settings-stereo.jpg" alt="二级设置：3D 与立体" width="100%" /><br />
       <sub><b>二级设置 · 3D 与立体投影</b><br />2D / 180° / 360° / 鱼眼 / EAC · 左右 SBS / 上下 TB · 自动防斗鸡眼 (NCC)</sub>
     </td>
     <td width="50%" align="center">
-      <img src="docs/assets/ui-cinema-grid.png" alt="内置光学测试图与共享悬浮 Dock" width="100%" /><br />
+      <img src="docs/assets/ui-cinema-grid.jpg" alt="内置光学测试图与共享悬浮 Dock" width="100%" /><br />
       <sub><b>内置光学畸变/色阶测试图 &amp; 共享悬浮 Dock</b><br />精准检验畸变、色阶与双目合像，Dock 跨主页/影院/3D/电脑无缝一致</sub>
     </td>
   </tr>
@@ -112,48 +112,51 @@
 ## 🧩 系统架构
 
 ```mermaid
-flowchart TB
-    subgraph HW["硬件层 · HUAWEI VR Glass (CV10) & Par-CG012"]
-        DP["双 2.1 寸 Fast-LCD (3200×1600 @ 90Hz DP)"]
-        IMU["1000Hz USB HID IMU (12D1:107E / 12D1:3A09)"]
-        CAM["Par-CG012 双目鱼眼 UVC 摄像头 (640×480)"]
+flowchart TD
+    subgraph SENS_IN["传感与输入硬件"]
+        IMU["1000Hz USB HID IMU - 12D1 107E / 3A09"]
+        CAM["Par-CG012 双目鱼眼 UVC 摄像头 - 640x480"]
+        MOU["hvr_raw_mouse.dll - 不抢焦原始空间鼠标"]
     end
 
-    subgraph OXR["自研 C++20 OpenXR 1.0 运行时 (hvr_openxr_runtime.dll)"]
-        VIO["HID/UVC 直连 + AVX2 双目 Stereo VIO 6DoF"]
-        ATW["1kHz Late-Latching + 3DoF 硬件 ATW 重投影"]
-        COMP["短焦光学合成器 (4-Tap RGSS + CAS + IGN + 近视配平)"]
-        VIO --> ATW --> COMP
+    subgraph ZC["D3D11 KeyedMutex 零拷贝插件层 - 0 PCIe 回读"]
+        BRW["hvr_vr_browser.dll - 90Hz WebView2 影院浏览器"]
+        DSK["hvr_desktop_capture.dll - 90Hz DXGI 桌面与 GPU 光标"]
+        DEC["hvr_video_decoder.dll - 8K 10-bit 4 槽显存硬解"]
     end
 
-    subgraph ZC["D3D11 KeyedMutex 零拷贝原生插件层 (0 PCIe 回读)"]
-        BRW["hvr_vr_browser.dll (90Hz WebView2 影院浏览器)"]
-        DSK["hvr_desktop_capture.dll (90Hz DXGI 桌面 + GPU 光标)"]
-        DEC["hvr_video_decoder.dll (8K 10-bit 4 槽 VRAM 预读硬解)"]
-        MOU["hvr_raw_mouse.dll (不抢焦原始空间鼠标桥接)"]
+    subgraph OS["Unity 2022.3 LTS Spatial OS 与伴随式 AI"]
+        KIT["Spatial UI Kit - 暗色磨砂玻璃 / 标定向导 / 软键盘"]
+        HOME["apps/vr-home - 空间主页 / 浏览器 / 曲面电脑屏"]
+        PLAY["apps/vr-player - 8K 3D 影院 / 16MB 预读代理"]
+        AI["hvr-voice-daemon - 毫秒级本地直控与多模态视觉 AI"]
+        KIT --> HOME
+        KIT --> PLAY
+        AI --> HOME
+        AI --> PLAY
     end
 
-    subgraph OS["Unity 2022.3 LTS Spatial OS & 伴随式 AI"]
-        KIT["com.hvrglass.* (暗色磨砂玻璃 Spatial UI Kit / 标定向导 / 软键盘)"]
-        HOME["apps/vr-home (空间主页 · 浏览器 · 曲面电脑屏)"]
-        PLAY["apps/vr-player (8K 3D/VR180/360 影院 · 16MB 预读代理)"]
-        AI["hvr-voice-daemon.py (<1ms 本地直控 + 云端视觉多模态 AI)"]
+    subgraph OXR["自研 C++20 OpenXR 1.0 运行时 - hvr_openxr_runtime.dll"]
+        VIO["HID 与 UVC 直连 + AVX2 双目 Stereo VIO 6DoF"]
+        ATW["1kHz Late-Latching + 3DoF 硬件 ATW 球面重投影"]
+        COMP["短焦光学合成器 - 4-Tap RGSS / CAS / IGN / 近视配平"]
+        VIO --> ATW
+        ATW --> COMP
     end
 
-    IMU --> VIO
-    CAM --> VIO
-    COMP --> DP
+    subgraph DISP_OUT["头显光学输出"]
+        DISP["HUAWEI VR Glass CV10 双 2.1 寸 Fast-LCD - 3200x1600 90Hz DP"]
+    end
 
-    HOME --> OXR
-    PLAY --> OXR
+    MOU --> KIT
     BRW --> HOME
     DSK --> HOME
     DEC --> PLAY
-    MOU --> KIT
-    KIT --> HOME
-    KIT --> PLAY
-    AI --> HOME
-    AI --> PLAY
+    IMU --> VIO
+    CAM --> VIO
+    HOME --> ATW
+    PLAY --> ATW
+    COMP --> DISP
 ```
 
 ---
