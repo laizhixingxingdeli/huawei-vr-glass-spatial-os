@@ -50,6 +50,7 @@ HUAWEI VR Glass（CV10 / Par-CG012 6DoF 套装）在 Windows 11 上的全栈自�
   - 示例：`feat(player): 支持 EAC 投影`、`fix(runtime): 修复 IMU 静止漂移`
 - 一次提交只做一件事；**不得把多个功能混在一次提交里**。
 - 提交前检查 `git status`，确认没有误加 venv、日志、构建产物、密钥。
+- PowerShell 会把中文弯引号 `“”` 当作字符串定界符，导致 `git commit -m` 的说明被截断。**提交说明一律写入 UTF-8 文件后用 `git commit -F <文件>` 提交**；正文里要引用时用「」。
 
 ---
 
