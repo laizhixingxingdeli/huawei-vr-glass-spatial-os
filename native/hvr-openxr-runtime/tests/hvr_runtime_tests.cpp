@@ -682,6 +682,196 @@ void TestOpenXrEndToEndViaKhronosLoader(const std::string& runtime_json_path, co
     }
     Check(msaa_ok, "8x MSAA 2880x2880 (1.8x Supersampled) Texture2DArray swapchain resolves & renders via 16x Aniso RGSS-CAS");
 
+    // Verify full OpenXR 1.0 Action / Interaction Profile / ActionSpace / XrSpaceVelocity / Haptics pipeline
+    {
+#define LOAD_XR2(fn) PFN_##fn p_##fn = nullptr; p_xrGetInstanceProcAddr(inst, #fn, reinterpret_cast<PFN_xrVoidFunction*>(&p_##fn))
+        LOAD_XR2(xrStringToPath);
+        LOAD_XR2(xrCreateActionSet);
+        LOAD_XR2(xrDestroyActionSet);
+        LOAD_XR2(xrCreateAction);
+        LOAD_XR2(xrDestroyAction);
+        LOAD_XR2(xrSuggestInteractionProfileBindings);
+        LOAD_XR2(xrAttachSessionActionSets);
+        LOAD_XR2(xrGetCurrentInteractionProfile);
+        LOAD_XR2(xrCreateActionSpace);
+        LOAD_XR2(xrSyncActions);
+        LOAD_XR2(xrGetActionStateBoolean);
+        LOAD_XR2(xrGetActionStateFloat);
+        LOAD_XR2(xrGetActionStateVector2f);
+        LOAD_XR2(xrGetActionStatePose);
+        LOAD_XR2(xrEnumerateBoundSourcesForAction);
+        LOAD_XR2(xrGetInputSourceLocalizedName);
+        LOAD_XR2(xrLocateSpace);
+        LOAD_XR2(xrApplyHapticFeedback);
+        LOAD_XR2(xrStopHapticFeedback);
+#undef LOAD_XR2
+
+        XrPath path_left = XR_NULL_PATH, path_right = XR_NULL_PATH;
+        XrPath prof_touch = XR_NULL_PATH, prof_simple = XR_NULL_PATH;
+        Check(XR_SUCCEEDED(p_xrStringToPath(inst, "/user/hand/left", &path_left)) &&
+              XR_SUCCEEDED(p_xrStringToPath(inst, "/user/hand/right", &path_right)) &&
+              XR_SUCCEEDED(p_xrStringToPath(inst, "/interaction_profiles/oculus/touch_controller", &prof_touch)) &&
+              XR_SUCCEEDED(p_xrStringToPath(inst, "/interaction_profiles/khr/simple_controller", &prof_simple)),
+              "xrStringToPath resolves hand & interaction profile paths");
+
+        XrActionSetCreateInfo asci{XR_TYPE_ACTION_SET_CREATE_INFO};
+        std::strcpy(asci.actionSetName, "hvr_gameplay");
+        std::strcpy(asci.localizedActionSetName, "HVR Gameplay");
+        XrActionSet aset = XR_NULL_HANDLE;
+        Check(XR_SUCCEEDED(p_xrCreateActionSet(inst, &asci, &aset)) && aset != XR_NULL_HANDLE, "xrCreateActionSet");
+
+        XrPath hands[2] = {path_left, path_right};
+        auto mk_act = [&](const char* name, XrActionType type, XrAction& out_a) {
+            XrActionCreateInfo aci{XR_TYPE_ACTION_CREATE_INFO};
+            std::strcpy(aci.actionName, name);
+            std::strcpy(aci.localizedActionName, name);
+            aci.actionType = type;
+            aci.countSubactionPaths = 2;
+            aci.subactionPaths = hands;
+            return XR_SUCCEEDED(p_xrCreateAction(aset, &aci, &out_a));
+        };
+
+        XrAction a_grip_pose = XR_NULL_HANDLE, a_aim_pose = XR_NULL_HANDLE;
+        XrAction a_trig = XR_NULL_HANDLE, a_grip = XR_NULL_HANDLE;
+        XrAction a_prim = XR_NULL_HANDLE, a_stick = XR_NULL_HANDLE, a_hap = XR_NULL_HANDLE;
+        bool acts_ok = mk_act("grip_pose", XR_ACTION_TYPE_POSE_INPUT, a_grip_pose) &&
+                       mk_act("aim_pose", XR_ACTION_TYPE_POSE_INPUT, a_aim_pose) &&
+                       mk_act("trigger", XR_ACTION_TYPE_FLOAT_INPUT, a_trig) &&
+                       mk_act("squeeze", XR_ACTION_TYPE_FLOAT_INPUT, a_grip) &&
+                       mk_act("primary", XR_ACTION_TYPE_BOOLEAN_INPUT, a_prim) &&
+                       mk_act("thumbstick", XR_ACTION_TYPE_VECTOR2F_INPUT, a_stick) &&
+                       mk_act("haptic", XR_ACTION_TYPE_VIBRATION_OUTPUT, a_hap);
+        Check(acts_ok, "xrCreateAction creates pose/float/bool/vec2/haptic actions");
+
+        auto to_path = [&](const char* s) {
+            XrPath p = XR_NULL_PATH;
+            p_xrStringToPath(inst, s, &p);
+            return p;
+        };
+
+        // Suggest Oculus Touch FIRST, then Simple Controller SECOND -> runtime must still prefer Oculus Touch!
+        XrActionSuggestedBinding touch_b[] = {
+            {a_grip_pose, to_path("/user/hand/left/input/grip/pose")},
+            {a_grip_pose, to_path("/user/hand/right/input/grip/pose")},
+            {a_aim_pose,  to_path("/user/hand/left/input/aim/pose")},
+            {a_aim_pose,  to_path("/user/hand/right/input/aim/pose")},
+            {a_trig,      to_path("/user/hand/left/input/trigger/value")},
+            {a_trig,      to_path("/user/hand/right/input/trigger/value")},
+            {a_grip,      to_path("/user/hand/left/input/squeeze/value")},
+            {a_grip,      to_path("/user/hand/right/input/squeeze/value")},
+            {a_prim,      to_path("/user/hand/left/input/x/click")},
+            {a_prim,      to_path("/user/hand/right/input/a/click")},
+            {a_stick,     to_path("/user/hand/left/input/thumbstick")},
+            {a_stick,     to_path("/user/hand/right/input/thumbstick")},
+            {a_hap,       to_path("/user/hand/left/output/haptic")},
+            {a_hap,       to_path("/user/hand/right/output/haptic")}
+        };
+        XrInteractionProfileSuggestedBinding sb_touch{XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING};
+        sb_touch.interactionProfile = prof_touch;
+        sb_touch.countSuggestedBindings = static_cast<uint32_t>(sizeof(touch_b) / sizeof(touch_b[0]));
+        sb_touch.suggestedBindings = touch_b;
+
+        XrActionSuggestedBinding simple_b[] = {
+            {a_grip_pose, to_path("/user/hand/left/input/grip/pose")},
+            {a_grip_pose, to_path("/user/hand/right/input/grip/pose")},
+            {a_prim,      to_path("/user/hand/left/input/select/click")},
+            {a_prim,      to_path("/user/hand/right/input/select/click")}
+        };
+        XrInteractionProfileSuggestedBinding sb_simple{XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING};
+        sb_simple.interactionProfile = prof_simple;
+        sb_simple.countSuggestedBindings = static_cast<uint32_t>(sizeof(simple_b) / sizeof(simple_b[0]));
+        sb_simple.suggestedBindings = simple_b;
+
+        Check(XR_SUCCEEDED(p_xrSuggestInteractionProfileBindings(inst, &sb_touch)) &&
+              XR_SUCCEEDED(p_xrSuggestInteractionProfileBindings(inst, &sb_simple)),
+              "xrSuggestInteractionProfileBindings accepts Oculus Touch + KHR Simple profiles");
+
+        XrSessionActionSetsAttachInfo asai{XR_TYPE_SESSION_ACTION_SETS_ATTACH_INFO};
+        asai.countActionSets = 1;
+        asai.actionSets = &aset;
+        Check(XR_SUCCEEDED(p_xrAttachSessionActionSets(sess, &asai)), "xrAttachSessionActionSets");
+
+        XrActiveActionSet active_as{aset, XR_NULL_PATH};
+        XrActionsSyncInfo sync_info{XR_TYPE_ACTIONS_SYNC_INFO};
+        sync_info.countActiveActionSets = 1;
+        sync_info.activeActionSets = &active_as;
+        Check(XR_SUCCEEDED(p_xrSyncActions(sess, &sync_info)), "xrSyncActions");
+
+        XrInteractionProfileState ip_l{XR_TYPE_INTERACTION_PROFILE_STATE}, ip_r{XR_TYPE_INTERACTION_PROFILE_STATE};
+        Check(XR_SUCCEEDED(p_xrGetCurrentInteractionProfile(sess, path_left, &ip_l)) &&
+              XR_SUCCEEDED(p_xrGetCurrentInteractionProfile(sess, path_right, &ip_r)) &&
+              (ip_l.interactionProfile == XR_NULL_PATH || ip_l.interactionProfile == prof_touch) &&
+              (ip_r.interactionProfile == XR_NULL_PATH || ip_r.interactionProfile == prof_touch),
+              "xrGetCurrentInteractionProfile selects Oculus Touch (when awake) or XR_NULL_PATH (when asleep)");
+
+        XrActionSpaceCreateInfo sp_ci{XR_TYPE_ACTION_SPACE_CREATE_INFO};
+        sp_ci.action = a_aim_pose;
+        sp_ci.subactionPath = path_right;
+        sp_ci.poseInActionSpace.orientation = {0, 0, 0, 1};
+        XrSpace aim_space = XR_NULL_HANDLE;
+        Check(XR_SUCCEEDED(p_xrCreateActionSpace(sess, &sp_ci, &aim_space)) && aim_space != XR_NULL_HANDLE,
+              "xrCreateActionSpace for Right Aim pose");
+
+        XrSpaceVelocity vel{XR_TYPE_SPACE_VELOCITY};
+        XrSpaceLocation loc{XR_TYPE_SPACE_LOCATION};
+        loc.next = &vel;
+        Check(XR_SUCCEEDED(p_xrLocateSpace(aim_space, local_space, static_cast<XrTime>(GetMonotonicTimeNs()), &loc)),
+              "xrLocateSpace on action space with chained XrSpaceVelocity");
+
+        XrActionStateGetInfo gi{XR_TYPE_ACTION_STATE_GET_INFO};
+        gi.action = a_prim; gi.subactionPath = path_right;
+        XrActionStateBoolean sb{XR_TYPE_ACTION_STATE_BOOLEAN};
+        gi.action = a_trig;
+        XrActionStateFloat sf{XR_TYPE_ACTION_STATE_FLOAT};
+        gi.action = a_stick;
+        XrActionStateVector2f sv{XR_TYPE_ACTION_STATE_VECTOR2F};
+        gi.action = a_grip_pose;
+        XrActionStatePose sp_st{XR_TYPE_ACTION_STATE_POSE};
+        gi.action = a_prim;
+        bool state_ok = XR_SUCCEEDED(p_xrGetActionStateBoolean(sess, &gi, &sb));
+        gi.action = a_trig; state_ok = state_ok && XR_SUCCEEDED(p_xrGetActionStateFloat(sess, &gi, &sf));
+        gi.action = a_stick; state_ok = state_ok && XR_SUCCEEDED(p_xrGetActionStateVector2f(sess, &gi, &sv));
+        gi.action = a_grip_pose; state_ok = state_ok && XR_SUCCEEDED(p_xrGetActionStatePose(sess, &gi, &sp_st));
+        Check(state_ok, "xrGetActionStateBoolean/Float/Vector2f/Pose all succeed");
+
+        XrBoundSourcesForActionEnumerateInfo bsi{XR_TYPE_BOUND_SOURCES_FOR_ACTION_ENUMERATE_INFO};
+        bsi.action = a_trig;
+        uint32_t src_cnt = 0;
+        Check(XR_SUCCEEDED(p_xrEnumerateBoundSourcesForAction(sess, &bsi, 0, &src_cnt, nullptr)),
+              "xrEnumerateBoundSourcesForAction");
+
+        XrInputSourceLocalizedNameGetInfo lni{XR_TYPE_INPUT_SOURCE_LOCALIZED_NAME_GET_INFO};
+        lni.sourcePath = to_path("/user/hand/left/input/trigger/value");
+        lni.whichComponents = XR_INPUT_SOURCE_LOCALIZED_NAME_USER_PATH_BIT | XR_INPUT_SOURCE_LOCALIZED_NAME_COMPONENT_BIT;
+        uint32_t name_len = 0;
+        char name_buf[128]{};
+        Check(XR_SUCCEEDED(p_xrGetInputSourceLocalizedName(sess, &lni, sizeof(name_buf), &name_len, name_buf)) &&
+              std::strstr(name_buf, "Left Controller") != nullptr &&
+              std::strstr(name_buf, "Trigger") != nullptr,
+              "xrGetInputSourceLocalizedName formats controller + component name");
+
+        XrHapticActionInfo hai{XR_TYPE_HAPTIC_ACTION_INFO};
+        hai.action = a_hap;
+        hai.subactionPath = path_right;
+        XrHapticVibration hv{XR_TYPE_HAPTIC_VIBRATION};
+        hv.duration = 40000000LL;
+        hv.frequency = XR_FREQUENCY_UNSPECIFIED;
+        hv.amplitude = 0.5f;
+        Check(XR_SUCCEEDED(p_xrApplyHapticFeedback(sess, &hai, reinterpret_cast<const XrHapticBaseHeader*>(&hv))) &&
+              XR_SUCCEEDED(p_xrStopHapticFeedback(sess, &hai)),
+              "xrApplyHapticFeedback & xrStopHapticFeedback succeed");
+
+        p_xrDestroySpace(aim_space);
+        p_xrDestroyAction(a_hap);
+        p_xrDestroyAction(a_stick);
+        p_xrDestroyAction(a_prim);
+        p_xrDestroyAction(a_grip);
+        p_xrDestroyAction(a_trig);
+        p_xrDestroyAction(a_aim_pose);
+        p_xrDestroyAction(a_grip_pose);
+        p_xrDestroyActionSet(aset);
+    }
+
     Check(XR_SUCCEEDED(p_xrEndSession(sess)), "xrEndSession");
     Check(XR_SUCCEEDED(p_xrDestroySwapchain(sw)), "xrDestroySwapchain");
     Check(XR_SUCCEEDED(p_xrDestroySpace(local_space)), "xrDestroySpace");

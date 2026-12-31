@@ -96,6 +96,9 @@ struct OpenXrSession {
     std::unique_ptr<D3D11StereoCompositor> compositor;
     std::vector<OpenXrActionSet*> attached_action_sets;
     HvrControllerState cached_controllers[2]{};
+    HvrControllerState prev_controllers[2]{};
+    bool has_synced_actions = false;
+    int64_t last_sync_time_ns = 0;
     std::vector<uint8_t> passthrough_staging_buf;
     uint64_t passthrough_last_seq = 0;
 };
@@ -144,6 +147,15 @@ struct OpenXrInstance {
         ev->session = session;
         ev->state = new_state;
         ev->time = static_cast<XrTime>(GetMonotonicTimeNs());
+        events.push_back(item);
+    }
+
+    void PushInteractionProfileChangedEvent(XrSession session) {
+        OpenXrEventItem item{};
+        auto* ev = reinterpret_cast<XrEventDataInteractionProfileChanged*>(&item.buffer);
+        ev->type = XR_TYPE_EVENT_DATA_INTERACTION_PROFILE_CHANGED;
+        ev->next = nullptr;
+        ev->session = session;
         events.push_back(item);
     }
 };
