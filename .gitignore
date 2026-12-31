@@ -45,7 +45,11 @@ crashlytics-build.properties
 # Build outputs & packaged artifacts
 builds/*
 !builds/.gitkeep
-tools/.asr-venv/
+# Python virtual environments (any tools/.xxx-venv, .venv, venv)
+tools/.*-venv/
+.venv/
+venv/
+tools/vr-piano-tracker/models/*.task
 __pycache__/
 *.pyc
 *.pyo
