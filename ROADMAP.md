@@ -7,7 +7,7 @@
 
 ## 🚧 正在做
 
-- [ ] AI 自验驱动工具 `tools/hvr-ctl.ps1`、跨应用状态上报 `HvrAppStateReporter`、扩展 `doctor.ps1` 与验证技能 `verify-hvr`（分支 `feat/verify-driver`）
+- （当前无进行中任务）
 
 ## 📋 下一步
 
@@ -34,6 +34,7 @@
 
 ### 未发布（`main`，v0.1.0 之后）
 
+- 工具与自验：新增跨应用状态上报 `HvrAppStateReporter`、扩展 `tools/doctor.ps1` 旧构建/硬件体检、新增 `tools/hvr-ctl.ps1` 自动化驱动工具与 `.agents/skills/verify-hvr/SKILL.md` 验证技能
 - 工程管理：新增 `AGENTS.md` 开发规范、`ROADMAP.md` 任务清单、`docs/features/` 行为级功能地图（15 篇 + 回归索引），并将两个 Unity 应用自测精简为轻量冒烟测试
 - 运行时：Par-CG012 双手柄 6DoF 追踪器（250Hz IMU + 红外 LED 光学定位 + 硬件震动）
 - 运行时：完整 OpenXR Action 绑定、交互配置切换、空间速度与手柄震动
