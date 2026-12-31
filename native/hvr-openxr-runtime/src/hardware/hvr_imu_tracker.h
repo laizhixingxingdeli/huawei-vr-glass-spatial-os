@@ -3,6 +3,7 @@
 #include "../../include/hvr_driver_abi.h"
 #include "../core/hvr_config.h"
 #include "../core/hvr_math.h"
+#include "hvr_controller_tracker.h"
 #include "hvr_hid_transport.h"
 #include "hvr_slam_plugin.h"
 #include "hvr_stereo_vio.h"
@@ -52,6 +53,8 @@ public:
 
     HvrPose GetHeadPose(int64_t target_time_ns);
     HvrControllerState GetControllerState(uint8_t hand_index, int64_t target_time_ns);
+    void SendControllerHaptic(uint8_t hand_index, float amplitude, float duration_sec);
+    ControllerTelemetryStats GetControllerStats() const { return controller_tracker_.GetStats(); }
     void GetHeadHorizonPitchRollRad(float& out_pitch_rad, float& out_roll_rad, float& out_mount_pitch_rad) const;
     bool CopyLatestPassthroughFrame(uint64_t last_seq, uint8_t* dst_1280x480, PassthroughFrameInfo& out_info) const {
         return stereo_vio_.CopyLatestPassthroughFrame(last_seq, dst_1280x480, out_info);
@@ -105,6 +108,7 @@ private:
     UvcStereoCamera uvc_;
     SlamPluginHost slam_;
     StereoVioTracker stereo_vio_;
+    HvrControllerTracker controller_tracker_;
     MadgwickAhrs ahrs_;
 
     std::string telemetry_path_;

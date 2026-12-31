@@ -302,6 +302,7 @@ bool HvrHeadsetTracker::Start(const HvrHidProtocolConfig& hid_cfg, float standin
     ahrs_.SetAutoBiasEnabled(cfg_.auto_gyro_bias_calibration);
     stereo_vio_.Reset();
     stereo_vio_.SetEnabled(cfg_.enable_stereo_vio_6dof);
+    controller_tracker_.Reset();
     last_recenter_nonce_ = cfg_.recenter_nonce;
 
     telemetry_path_ = Logger::GetEnvString("HVR_TELEMETRY_FILE");
@@ -372,14 +373,19 @@ void HvrHeadsetTracker::StartCamera6DoF(bool force_for_passthrough) {
             slam_.PushStereoFrame(frame);
         }
         if (frame.left_data) {
-            HvrQuat q_head = QuatIdentity();
+            HvrPose raw_head = PoseIdentity();
             {
                 std::lock_guard<std::mutex> lock(pose_mutex_);
-                q_head = latest_hid_pose_.orientation;
+                raw_head = latest_hid_pose_;
             }
-            stereo_vio_.ProcessRawParCg012Frame(
+            bool is_ir_frame = stereo_vio_.ProcessRawParCg012Frame(
                 frame.left_data, frame.width, frame.height, frame.stride_bytes,
-                frame.timestamp_ns, q_head);
+                frame.timestamp_ns, raw_head.orientation);
+            if (is_ir_frame) {
+                controller_tracker_.ProcessIrStereoFrame(
+                    frame.left_data, frame.width, frame.height, frame.stride_bytes,
+                    frame.timestamp_ns, raw_head);
+            }
         }
     });
 }
@@ -403,6 +409,7 @@ void HvrHeadsetTracker::Stop() {
     hid_connected_.store(false);
     bare_glasses_166g_mode_.store(false);
     active_hid_pid_.store(0);
+    controller_tracker_.Reset();
 }
 
 void HvrHeadsetTracker::SendCv10BareGlassesWakeSequence(HidTransport& transport) {
@@ -451,6 +458,11 @@ bool HvrHeadsetTracker::TryOpenPreferredHid() {
                     bare_glasses_166g_mode_.store(true);
                 } else {
                     bare_glasses_166g_mode_.store(false);
+                    if (pid == cfg_.cg012_pid) {
+                        uint8_t q28[64]{};
+                        HvrControllerTracker::BuildStatusQueryReport(q28);
+                        hid_.WriteReport(q28, sizeof(q28));
+                    }
                 }
                 active_hid_pid_.store(pid);
                 if (!cfg_.wake_feature_report.empty()) {
@@ -490,6 +502,7 @@ void HvrHeadsetTracker::HidWorkerLoop() {
 
     std::vector<uint8_t> buf(256);
     int64_t prev_ts_ns = 0;
+    int64_t last_ctrl_uvc_wake_ns = 0;
 
     while (running_.load()) {
         if (!hid_.IsOpen()) {
@@ -520,10 +533,17 @@ void HvrHeadsetTracker::HidWorkerLoop() {
             if (lost_pid == cfg_.cg012_pid) {
                 StopCamera6DoF();
                 stereo_vio_.Reset();
+                controller_tracker_.Reset();
             }
             continue;
         }
         if (n == 0) {
+            if (active_hid_pid_.load() == cfg_.cg012_pid) {
+                uint8_t hap[64]{};
+                if (controller_tracker_.PopPendingHapticReport(GetMonotonicTimeNs(), hap)) {
+                    hid_.WriteReport(hap, sizeof(hap));
+                }
+            }
             continue;
         }
 
@@ -685,6 +705,32 @@ void HvrHeadsetTracker::HidWorkerLoop() {
                 active_source_.store(TrackingSourceKind::NativeHidImu3DoF);
             }
         }
+
+        // Par-CG012 Dual 6DoF Controller Telemetry (Cmd 0x20 / Status 0x28) + Hardware Haptics (Cmd 0x26)
+        if (active_hid_pid_.load() == cfg_.cg012_pid && n >= 55 && (buf[48] == 0x20 || buf[48] == 0x28)) {
+            HvrPose raw_head = PoseIdentity();
+            {
+                std::lock_guard<std::mutex> lock(pose_mutex_);
+                raw_head = latest_hid_pose_;
+            }
+            controller_tracker_.ProcessHidReport(buf.data(), static_cast<size_t>(n), now_ns, raw_head);
+
+            // Par-CG012 firmware gates 250Hz controller IMU + 30Hz IR LED sync on active UVC streaming:
+            // auto-start UVC camera whenever either controller is awake & connected.
+            if (controller_tracker_.HasAnyConnected() && !uvc_.IsRunning() &&
+                (now_ns - last_ctrl_uvc_wake_ns) > 5000000000LL) {
+                last_ctrl_uvc_wake_ns = now_ns;
+                auto cstat = controller_tracker_.GetStats(now_ns);
+                HVR_LOG_INFO("Tracker", "Par-CG012 controller awake (L=%d R=%d); waking UVC camera for 250Hz IMU + 30Hz IR 6DoF",
+                             cstat.connected[0] ? 1 : 0, cstat.connected[1] ? 1 : 0);
+                StartCamera6DoF(true);
+            }
+
+            uint8_t hap[64]{};
+            if (controller_tracker_.PopPendingHapticReport(now_ns, hap)) {
+                hid_.WriteReport(hap, sizeof(hap));
+            }
+        }
     }
 
     if (mmcss_handle) {
@@ -784,7 +830,7 @@ void HvrHeadsetTracker::CheckHotReloadHidConfig() {
                 stereo_vio_.SetEnabled(cfg_.enable_stereo_vio_6dof);
                 if (cfg_.enable_stereo_vio_6dof) {
                     StartCamera6DoF();
-                } else {
+                } else if (!controller_tracker_.HasAnyConnected()) {
                     StopCamera6DoF();
                 }
             }
@@ -806,14 +852,19 @@ void HvrHeadsetTracker::Recenter() {
         slam_.Recenter();
     }
     stereo_vio_.Reset();
-    std::lock_guard<std::mutex> lock(pose_mutex_);
-    filtered_vio_pos_ = {0.0f, 0.0f, 0.0f};
-    filtered_vio_dpos_ = {0.0f, 0.0f, 0.0f};
-    filtered_vio_init_ = false;
-    const HvrPose& src = hid_connected_.load() ? latest_hid_pose_ : latest_udp_pose_;
-    recenter_yaw_rad_ = QuatExtractYawRad(src.orientation);
-    recenter_pos_offset_ = {src.position.x, 0.0f, src.position.z};
-    HVR_LOG_INFO("Tracker", "Recentered yaw=%.1f deg (6DoF origin reset)", recenter_yaw_rad_ * kRadToDeg);
+    HvrQuat raw_head_ori = QuatIdentity();
+    {
+        std::lock_guard<std::mutex> lock(pose_mutex_);
+        filtered_vio_pos_ = {0.0f, 0.0f, 0.0f};
+        filtered_vio_dpos_ = {0.0f, 0.0f, 0.0f};
+        filtered_vio_init_ = false;
+        const HvrPose& src = hid_connected_.load() ? latest_hid_pose_ : latest_udp_pose_;
+        raw_head_ori = src.orientation;
+        recenter_yaw_rad_ = QuatExtractYawRad(src.orientation);
+        recenter_pos_offset_ = {src.position.x, 0.0f, src.position.z};
+    }
+    controller_tracker_.AlignYawToHead(raw_head_ori, false);
+    HVR_LOG_INFO("Tracker", "Recentered yaw=%.1f deg (6DoF origin + controller yaw aligned)", recenter_yaw_rad_ * kRadToDeg);
 }
 
 void HvrHeadsetTracker::GetHeadHorizonPitchRollRad(
@@ -840,6 +891,7 @@ void HvrHeadsetTracker::WriteTelemetrySnapshot(
     if (telemetry_path_.empty()) return;
     HvrPose pose = GetHeadPose(GetMonotonicTimeNs());
     StereoVioStats vs = stereo_vio_.GetStats();
+    ControllerTelemetryStats cs = controller_tracker_.GetStats();
 
     const char* src_name = "SimulatedFallback";
     switch (active_source_.load()) {
@@ -861,7 +913,7 @@ void HvrHeadsetTracker::WriteTelemetrySnapshot(
         ComputePerEyeDiopterCompensation(*active_optics, comp_l, comp_r);
     }
 
-    char json_buf[2048];
+    char json_buf[3072];
     int len = std::snprintf(
         json_buf, sizeof(json_buf),
         "{\n"
@@ -895,7 +947,18 @@ void HvrHeadsetTracker::WriteTelemetrySnapshot(
         "  \"atw_enabled\": %s,\n"
         "  \"atw_late_latched_frames\": %llu,\n"
         "  \"atw_reprojected_frames\": %llu,\n"
-        "  \"atw_avg_delta_deg\": %.3f\n"
+        "  \"atw_avg_delta_deg\": %.3f,\n"
+        "  \"ctrl_left_connected\": %s,\n"
+        "  \"ctrl_right_connected\": %s,\n"
+        "  \"ctrl_left_imu\": %s,\n"
+        "  \"ctrl_right_imu\": %s,\n"
+        "  \"ctrl_left_6dof\": %s,\n"
+        "  \"ctrl_right_6dof\": %s,\n"
+        "  \"ctrl_left_battery\": %u,\n"
+        "  \"ctrl_right_battery\": %u,\n"
+        "  \"ctrl_left_ir_leds\": %u,\n"
+        "  \"ctrl_right_ir_leds\": %u,\n"
+        "  \"ctrl_haptics_sent\": %llu\n"
         "}\n",
         src_name,
         hid_connected_.load() ? "true" : "false",
@@ -927,7 +990,18 @@ void HvrHeadsetTracker::WriteTelemetrySnapshot(
         atw_enabled ? "true" : "false",
         static_cast<unsigned long long>(atw_late_latched_frames),
         static_cast<unsigned long long>(atw_reprojected_frames),
-        FiniteOrZero(atw_avg_delta_deg));
+        FiniteOrZero(atw_avg_delta_deg),
+        cs.connected[0] ? "true" : "false",
+        cs.connected[1] ? "true" : "false",
+        cs.imu_active[0] ? "true" : "false",
+        cs.imu_active[1] ? "true" : "false",
+        cs.optical_6dof_active[0] ? "true" : "false",
+        cs.optical_6dof_active[1] ? "true" : "false",
+        static_cast<unsigned>(cs.battery_percent[0]),
+        static_cast<unsigned>(cs.battery_percent[1]),
+        cs.matched_ir_leds[0],
+        cs.matched_ir_leds[1],
+        static_cast<unsigned long long>(cs.haptics_sent[0] + cs.haptics_sent[1]));
     if (len <= 0 || len >= static_cast<int>(sizeof(json_buf))) return;
 
     // Replace any locale comma decimal separators inside numeric fields just in case host changed C LC_NUMERIC
@@ -1002,6 +1076,9 @@ void HvrHeadsetTracker::ApplyRecenterTransform(HvrPose& pose) const {
         pose.position.z - recenter_pos_offset_.z
     };
     pose.position = QuatRotateVec3(q_inv_yaw, shifted);
+    if ((pose.valid_flags & HVR_POSE_LIN_VEL_VALID) != 0) {
+        pose.linear_velocity = QuatRotateVec3(q_inv_yaw, pose.linear_velocity);
+    }
 }
 
 HvrPose HvrHeadsetTracker::GetHeadPose(int64_t target_time_ns) {
@@ -1043,7 +1120,23 @@ HvrControllerState HvrHeadsetTracker::GetControllerState(uint8_t hand_index, int
             return st;
         }
     }
+
+    int64_t now_ns = GetMonotonicTimeNs();
+    HvrPose raw_head = PoseIdentity();
+    {
+        std::lock_guard<std::mutex> lock(pose_mutex_);
+        raw_head = hid_connected_.load() ? latest_hid_pose_ : latest_udp_pose_;
+        if (!controller_tracker_.GetControllerState(hand_index, now_ns, raw_head, st)) {
+            return st;
+        }
+        ApplyRecenterTransform(st.pose);
+    }
+    st.pose = PredictPose(st.pose, target_time_ns);
     return st;
+}
+
+void HvrHeadsetTracker::SendControllerHaptic(uint8_t hand_index, float amplitude, float duration_sec) {
+    controller_tracker_.QueueHaptic(hand_index, amplitude, duration_sec);
 }
 
 } // namespace hvr

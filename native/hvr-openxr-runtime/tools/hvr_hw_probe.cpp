@@ -6,7 +6,9 @@
 #include "../src/compositor/hvr_display_discovery.h"
 #include "../src/core/hvr_config.h"
 #include "../src/core/hvr_logger.h"
+#include "../src/hardware/hvr_controller_tracker.h"
 #include "../src/hardware/hvr_hid_transport.h"
+#include "../src/hardware/hvr_imu_tracker.h"
 #include "../src/hardware/hvr_uvc_camera.h"
 
 #include <cmath>
@@ -249,12 +251,78 @@ void ProbeUvcCameras(int stream_seconds) {
     }
 }
 
+void ProbeControllersLive(int duration_seconds, bool test_haptic) {
+    std::printf("\n============================================================\n");
+    std::printf(" 4. Live Par-CG012 Dual 6DoF Controller & Optical IR Probe\n");
+    std::printf("============================================================\n");
+
+    HvrHidProtocolConfig cfg{};
+    std::string cfg_path = ResolveConfigFile("HVR_HID_PROTOCOL", "hvr_hid_protocol.json");
+    LoadHidProtocolConfig(cfg_path, cfg);
+
+    HvrHeadsetTracker tracker;
+    tracker.Start(cfg, 1.25f);
+    tracker.StartCamera6DoF(true);
+
+    std::printf("  Streaming Par-CG012 HID (1kHz) + UVC IR (30Hz) for %d second(s)...\n", duration_seconds);
+    bool haptic_fired = false;
+    int64_t t0 = GetMonotonicTimeNs();
+    int64_t deadline = t0 + static_cast<int64_t>(duration_seconds) * 1000000000LL;
+    int tick = 0;
+    while (GetMonotonicTimeNs() < deadline) {
+        Sleep(250);
+        tick++;
+        int64_t now = GetMonotonicTimeNs();
+        auto cs = tracker.GetControllerStats();
+        auto vs = tracker.GetVioStats();
+        HvrControllerState stL = tracker.GetControllerState(0, now);
+        HvrControllerState stR = tracker.GetControllerState(1, now);
+
+        if (test_haptic && !haptic_fired && tick >= 6 && (stL.connected || stR.connected)) {
+            haptic_fired = true;
+            std::printf("  [Haptic] Sending 80ms test vibration pulse to connected controller(s)...\n");
+            if (stL.connected) tracker.SendControllerHaptic(0, 0.6f, 0.08f);
+            if (stR.connected) tracker.SendControllerHaptic(1, 0.6f, 0.08f);
+        }
+
+        if ((tick % 2) == 0) {
+            std::printf("  [t=%.1fs] HID=%llu UVC_IR=%llu Blobs(L=%u,R=%u) MaxPx(%u,%u) | "
+                        "L[conn=%d imu=%d 6dof=%d leds=%u bat=%u%% trig=%.2f grip=%.2f joy=(%+.2f,%+.2f) btn=0x%02X pos=(%+.2f,%+.2f,%+.2f)] | "
+                        "R[conn=%d imu=%d 6dof=%d leds=%u bat=%u%% trig=%.2f grip=%.2f joy=(%+.2f,%+.2f) btn=0x%02X pos=(%+.2f,%+.2f,%+.2f)]\n",
+                        static_cast<double>(now - t0) * 1e-9,
+                        static_cast<unsigned long long>(tracker.HidPacketCount()),
+                        static_cast<unsigned long long>(vs.ir_controller_frames),
+                        cs.ir_blobs_left_cam, cs.ir_blobs_right_cam,
+                        static_cast<unsigned>(cs.ir_max_luma_left_cam), static_cast<unsigned>(cs.ir_max_luma_right_cam),
+                        stL.connected, cs.imu_active[0] ? 1 : 0, cs.optical_6dof_active[0] ? 1 : 0,
+                        cs.matched_ir_leds[0], stL.battery_percent, stL.trigger, stL.grip,
+                        stL.thumbstick_x, stL.thumbstick_y, stL.buttons_mask,
+                        stL.pose.position.x, stL.pose.position.y, stL.pose.position.z,
+                        stR.connected, cs.imu_active[1] ? 1 : 0, cs.optical_6dof_active[1] ? 1 : 0,
+                        cs.matched_ir_leds[1], stR.battery_percent, stR.trigger, stR.grip,
+                        stR.thumbstick_x, stR.thumbstick_y, stR.buttons_mask,
+                        stR.pose.position.x, stR.pose.position.y, stR.pose.position.z);
+        }
+    }
+
+    auto final_cs = tracker.GetControllerStats();
+    std::printf("  [Summary] L: conn=%d imuPkts=%llu 6dof=%d haptics=%llu | R: conn=%d imuPkts=%llu 6dof=%d haptics=%llu | IRFrames=%llu\n",
+                final_cs.connected[0] ? 1 : 0, static_cast<unsigned long long>(final_cs.imu_packets[0]),
+                final_cs.optical_6dof_active[0] ? 1 : 0, static_cast<unsigned long long>(final_cs.haptics_sent[0]),
+                final_cs.connected[1] ? 1 : 0, static_cast<unsigned long long>(final_cs.imu_packets[1]),
+                final_cs.optical_6dof_active[1] ? 1 : 0, static_cast<unsigned long long>(final_cs.haptics_sent[1]),
+                static_cast<unsigned long long>(final_cs.ir_frames_processed));
+    tracker.Stop();
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
     bool do_display = false, do_hid = false, do_uvc = false, all_vendors = false;
+    bool test_haptic = false;
     int sniff_sec = 0;
     int uvc_stream_sec = 0;
+    int ctrl_sec = 0;
 
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
@@ -265,13 +333,15 @@ int main(int argc, char** argv) {
         else if (a == "--all-hid") { do_hid = true; all_vendors = true; }
         else if (a == "--sniff" && i + 1 < argc) { sniff_sec = std::atoi(argv[++i]); do_hid = true; }
         else if (a == "--uvc-stream" && i + 1 < argc) { uvc_stream_sec = std::atoi(argv[++i]); do_uvc = true; }
+        else if (a == "--controllers" && i + 1 < argc) { ctrl_sec = std::atoi(argv[++i]); }
+        else if (a == "--haptic") { test_haptic = true; if (ctrl_sec <= 0) ctrl_sec = 3; }
         else if (a == "--help" || a == "-h") {
-            std::printf("Usage: hvr-hw-probe.exe [--all] [--display] [--hid] [--all-hid] [--uvc] [--sniff <sec>] [--uvc-stream <sec>]\n");
+            std::printf("Usage: hvr-hw-probe.exe [--all] [--display] [--hid] [--all-hid] [--uvc] [--sniff <sec>] [--uvc-stream <sec>] [--controllers <sec>] [--haptic]\n");
             return 0;
         }
     }
 
-    if (!do_display && !do_hid && !do_uvc) {
+    if (!do_display && !do_hid && !do_uvc && ctrl_sec <= 0) {
         do_display = do_hid = do_uvc = true;
     }
 
@@ -279,6 +349,7 @@ int main(int argc, char** argv) {
     if (do_display) ProbeDisplays();
     if (do_hid) ProbeHidDevices(all_vendors, sniff_sec);
     if (do_uvc) ProbeUvcCameras(uvc_stream_sec);
+    if (ctrl_sec > 0) ProbeControllersLive(ctrl_sec, test_haptic);
     std::printf("\nDone.\n");
     return 0;
 }

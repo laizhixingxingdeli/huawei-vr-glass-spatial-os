@@ -258,11 +258,11 @@ uint32_t StereoVioTracker::CountBrightIrBlobsAvx2(
     return bright_runs;
 }
 
-void StereoVioTracker::ProcessRawParCg012Frame(
+bool StereoVioTracker::ProcessRawParCg012Frame(
     const uint8_t* raw_yuy2, uint32_t width, uint32_t height, uint32_t stride_bytes,
     int64_t host_ts_ns, const HvrQuat& imu_world_from_head) {
     if (!raw_yuy2 || width < 640 || height < 480 || stride_bytes < 1280) {
-        return;
+        return false;
     }
 
     // Fast 256-point stereo luma & 16-bin histogram check to demux 15Hz visible frames from 30Hz dark IR LED frames
@@ -291,7 +291,7 @@ void StereoVioTracker::ProcessRawParCg012Frame(
         std::lock_guard<std::mutex> lock(mutex_);
         stats_.ir_controller_frames++;
         stats_.ir_blob_count = blobs;
-        return;
+        return true;
     }
 
     // Publish clean 15fps visible stereo frame (1280x480 Gray8) with auto-exposure range for 3D Passthrough & Desk Portal
@@ -330,7 +330,7 @@ void StereoVioTracker::ProcessRawParCg012Frame(
     }
 
     if (!enabled_.load()) {
-        return;
+        return false;
     }
 
     int64_t frame_ts_ns = host_ts_ns;
@@ -355,6 +355,7 @@ void StereoVioTracker::ProcessRawParCg012Frame(
     }
 
     ProcessStereoGray640x480(dstL, dstR, frame_ts_ns, imu_world_from_head);
+    return false;
 }
 
 void StereoVioTracker::DetectAndTriangulateKeyframe(

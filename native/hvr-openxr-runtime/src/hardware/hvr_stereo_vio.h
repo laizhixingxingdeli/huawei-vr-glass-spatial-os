@@ -66,7 +66,8 @@ public:
 
     // Feed raw Par-CG012 UVC frame (1280x481 bytes: rows 0..479 = Left640|Right640 Gray8, row 480 = metadata)
     // Runs at full native 640x480 per eye via 4-level AVX2 pyramid!
-    void ProcessRawParCg012Frame(const uint8_t* raw_yuy2, uint32_t width, uint32_t height, uint32_t stride_bytes,
+    // Returns true if the frame was a 30Hz dark IR controller LED frame (caller forwards to HvrControllerTracker).
+    bool ProcessRawParCg012Frame(const uint8_t* raw_yuy2, uint32_t width, uint32_t height, uint32_t stride_bytes,
                                   int64_t host_ts_ns, const HvrQuat& imu_world_from_head);
 
     // Feed pre-split full-resolution 640x480 Gray8 stereo images directly

@@ -49,6 +49,7 @@ $CoreSources = @(
     "src\hardware\hvr_uvc_camera.cpp",
     "src\hardware\hvr_slam_plugin.cpp",
     "src\hardware\hvr_stereo_vio.cpp",
+    "src\hardware\hvr_controller_tracker.cpp",
     "src\hardware\hvr_imu_tracker.cpp",
     "src\compositor\hvr_display_discovery.cpp",
     "src\compositor\hvr_d3d11_compositor.cpp"

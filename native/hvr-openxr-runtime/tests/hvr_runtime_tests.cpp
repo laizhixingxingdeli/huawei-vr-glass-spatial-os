@@ -15,6 +15,7 @@
 #include "../src/core/hvr_config.h"
 #include "../src/core/hvr_logger.h"
 #include "../src/core/hvr_math.h"
+#include "../src/hardware/hvr_controller_tracker.h"
 #include "../src/hardware/hvr_imu_tracker.h"
 #include "../src/hardware/hvr_stereo_vio.h"
 
@@ -44,6 +45,13 @@ void Check(bool cond, const char* msg) {
 void WriteI16LE(uint8_t* p, int16_t v) {
     p[0] = static_cast<uint8_t>(v & 0xFF);
     p[1] = static_cast<uint8_t>((v >> 8) & 0xFF);
+}
+
+void WriteU32BE(uint8_t* p, uint32_t v) {
+    p[0] = static_cast<uint8_t>((v >> 24) & 0xFFu);
+    p[1] = static_cast<uint8_t>((v >> 16) & 0xFFu);
+    p[2] = static_cast<uint8_t>((v >> 8) & 0xFFu);
+    p[3] = static_cast<uint8_t>(v & 0xFFu);
 }
 
 void WriteF32LE(uint8_t* p, float v) {
@@ -792,6 +800,285 @@ void TestAtwLateLatchingAndReprojection() {
     dev->Release();
 }
 
+void TestParCg012DualControllerTracker() {
+    // 1. Real captured Par-CG012 128-byte HID dual controller report decode (verified resting desk packet)
+    uint8_t pkt[128]{};
+    pkt[0] = 0x01;
+    pkt[44] = 0x80; pkt[45] = 0x81; pkt[46] = 0x00; pkt[47] = 0x49; pkt[48] = 0x20;
+    // Left hand [49..84]: X + Menu pressed, ts=0x0104F681, mult=100, bat=95, trig=3 (0.75), grip=4 (1.0), joy=(-5000, +8000)
+    pkt[49] = 0x22; // 0x20 (X/Primary) | 0x02 (Menu)
+    WriteU32BE(pkt + 50, 0x0104F681u);
+    // Live resting desk accel on Left controller: raw (-564, -1661, +1066) -> |a| ~ 9.82 m/s^2, +Y up in OpenXR!
+    WriteI16LE(pkt + 54, -564);
+    WriteI16LE(pkt + 56, -1661);
+    WriteI16LE(pkt + 58, 1066);
+    WriteI16LE(pkt + 60, 0); WriteI16LE(pkt + 62, 0); WriteI16LE(pkt + 64, 0);
+    pkt[72] = 0x64; // 100 us/tick
+    pkt[73] = 95;   // 95% battery
+    WriteI16LE(pkt + 74, 3);     // Trigger = 0.75
+    WriteI16LE(pkt + 76, 4);     // Grip = 1.00
+    WriteI16LE(pkt + 78, -5000); // Joy X
+    WriteI16LE(pkt + 80, 8000);  // Joy Y
+    // Right hand [85..120]: B + ThumbClick pressed, live resting desk accel (+621, -1514, +1245) -> +Y up!
+    pkt[85] = 0x18; // 0x10 (B/Secondary) | 0x08 (ThumbClick)
+    WriteU32BE(pkt + 86, 0x01052DB8u);
+    WriteI16LE(pkt + 90, 621);
+    WriteI16LE(pkt + 92, -1514);
+    WriteI16LE(pkt + 94, 1245);
+    pkt[108] = 0x64;
+    pkt[109] = 88;  // 88% battery
+    WriteI16LE(pkt + 110, 1);    // Trigger = 0.25
+    WriteI16LE(pkt + 112, 0);    // Grip = 0.00
+    WriteI16LE(pkt + 114, 10000);// Joy X = +1.0
+    WriteI16LE(pkt + 116, -5000);// Joy Y
+    pkt[124] = 1; // Left connected
+    pkt[125] = 1; // Right connected
+
+    RawParCg012ControllerPacket raw{};
+    Check(HvrControllerTracker::DecodeParCg012Report(pkt, sizeof(pkt), raw) && raw.valid,
+          "DecodeParCg012Report parses 128-byte dual controller packet");
+    Check(raw.hand[0].connected && raw.hand[1].connected &&
+          raw.hand[0].battery_percent == 95 && raw.hand[1].battery_percent == 88 &&
+          (raw.hand[0].buttons_mask & (HVR_BTN_PRIMARY | HVR_BTN_MENU | HVR_BTN_TRIG_CLICK | HVR_BTN_GRIP_CLICK)) ==
+              (HVR_BTN_PRIMARY | HVR_BTN_MENU | HVR_BTN_TRIG_CLICK | HVR_BTN_GRIP_CLICK) &&
+          (raw.hand[1].buttons_mask & (HVR_BTN_SECONDARY | HVR_BTN_THUMB_CLICK)) ==
+              (HVR_BTN_SECONDARY | HVR_BTN_THUMB_CLICK) &&
+          std::fabs(raw.hand[0].trigger - 0.75f) < 1e-4f &&
+          std::fabs(raw.hand[0].grip - 1.0f) < 1e-4f &&
+          std::fabs(raw.hand[1].trigger - 0.25f) < 1e-4f,
+          "Par-CG012 buttons, trigger, grip & battery decode accurately");
+
+    // Verify factory IMU->Ring->OpenXR transform puts resting gravity along +Y for BOTH hands with ~9.82 m/s^2 norm
+    float normL = std::sqrt(raw.hand[0].accel_oxr[0] * raw.hand[0].accel_oxr[0] +
+                            raw.hand[0].accel_oxr[1] * raw.hand[0].accel_oxr[1] +
+                            raw.hand[0].accel_oxr[2] * raw.hand[0].accel_oxr[2]);
+    float normR = std::sqrt(raw.hand[1].accel_oxr[0] * raw.hand[1].accel_oxr[0] +
+                            raw.hand[1].accel_oxr[1] * raw.hand[1].accel_oxr[1] +
+                            raw.hand[1].accel_oxr[2] * raw.hand[1].accel_oxr[2]);
+    Check(raw.hand[0].imu_valid && raw.hand[1].imu_valid &&
+          std::fabs(normL - 9.82f) < 0.15f && std::fabs(normR - 9.84f) < 0.15f &&
+          raw.hand[0].accel_oxr[1] > 5.0f && raw.hand[1].accel_oxr[1] > 5.0f &&
+          raw.hand[0].accel_oxr[0] > 6.0f && raw.hand[1].accel_oxr[0] < -6.0f,
+          "Par-CG012 factory IMU->OpenXR extrinsics align resting gravity (+Y up, symmetric L/R side tilt)");
+
+    // 2. Verify Cmd 0x26 Hardware Haptic 64-byte Output Report Encoding
+    uint8_t hapL[64]{}, hapR[64]{}, hapStop[64]{};
+    Check(HvrControllerTracker::BuildHapticOutputReport(0, 0.7f, 0.12f, hapL) &&
+          hapL[0] == 0x02 && hapL[1] == 0x83 && hapL[4] == 0x0E && hapL[5] == 0x26 &&
+          hapL[8] == 0x01 && hapL[11] == 0x00 && hapL[12] == 120 && hapL[15] == 7,
+          "Par-CG012 Left haptic report encodes target=0x83, dur=120ms, intensity=7");
+    Check(HvrControllerTracker::BuildHapticOutputReport(1, 1.0f, 0.30f, hapR) &&
+          hapR[1] == 0x82 && hapR[11] == 0x01 && hapR[12] == 0x2C && hapR[15] == 10,
+          "Par-CG012 Right haptic report encodes target=0x82, dur=300ms (0x012C), intensity=10");
+    Check(HvrControllerTracker::BuildHapticOutputReport(0, 0.0f, 0.0f, hapStop) &&
+          hapStop[8] == 0x00 && hapStop[11] == 0x00 && hapStop[12] == 0x00 && hapStop[15] == 0,
+          "Par-CG012 stop haptic encodes zero duration and intensity");
+
+    // 3. Verify 0x28 sleep status + frozen-RF auto-sleep detection + 250Hz IMU timestamp deduplication
+    HvrControllerTracker tracker;
+    StereoVioCalibration cal{}; // Default Par-CG012 21.5 deg toe-out, 12.44cm baseline
+    tracker.Configure(cal);
+    HvrPose head = PoseIdentity();
+    head.position = {0.0f, 1.25f, 0.0f};
+    int64_t t_base = 10000000000LL;
+
+    // Feed 4 duplicate 1000Hz packets with identical hw_timestamp_ticks -> must count as only 1 IMU update!
+    for (int r = 0; r < 4; ++r) {
+        tracker.ProcessHidReport(pkt, sizeof(pkt), t_base + r * 1000000LL, head);
+    }
+    auto st_dedup = tracker.GetStats(t_base + 5000000LL);
+    Check(st_dedup.connected[0] && st_dedup.connected[1] &&
+          st_dedup.imu_packets[0] == 1 && st_dedup.imu_packets[1] == 1,
+          "1000Hz HID repeats deduplicate cleanly to 250Hz hardware IMU ticks");
+
+    // Cmd 0x28 reporting both asleep (01 01 00 02 01 00) must immediately mark both disconnected
+    uint8_t pkt28[64]{};
+    pkt28[44] = 0x80; pkt28[45] = 0x81; pkt28[46] = 0x00; pkt28[47] = 0x07; pkt28[48] = 0x28;
+    pkt28[49] = 0x01; pkt28[50] = 0x01; pkt28[51] = 0x00; // Right asleep
+    pkt28[52] = 0x02; pkt28[53] = 0x01; pkt28[54] = 0x00; // Left asleep
+    tracker.ProcessHidReport(pkt28, sizeof(pkt28), t_base + 10000000LL, head);
+    HvrControllerState st_asleep{};
+    Check(!tracker.GetControllerState(0, t_base + 11000000LL, head, st_asleep) &&
+          !tracker.GetControllerState(1, t_base + 11000000LL, head, st_asleep),
+          "Cmd 0x28 asleep status immediately disconnects stale latched controllers");
+
+    // Wake both controllers with live advancing IMU ticks (upright level accel so controller orientation == identity!)
+    // Compute exact raw IMU accel for upright level controller: a_imu = R_oxr_from_imu^* * (0, +9.80665, 0)
+    // Use Reset() and feed level upright packets so world_orientation = identity!
+    tracker.Reset();
+    auto build_level_pkt = [&](uint32_t tick_l, uint32_t tick_r, uint8_t out_pkt[128]) {
+        std::memset(out_pkt, 0, 128);
+        out_pkt[0] = 0x01;
+        out_pkt[44] = 0x80; out_pkt[45] = 0x81; out_pkt[46] = 0x00; out_pkt[47] = 0x49; out_pkt[48] = 0x20;
+        const HvrQuat q_oxr_ring{0.0f, 0.0f, 0.70710678f, 0.70710678f};
+        const HvrQuat q_r_imu[2] = {
+            QuatNormalize({0.001290412318f, -0.9120455477f, -0.002399960269f, -0.4100798629f}),
+            QuatNormalize({0.9043901153f, -0.004242637503f, 0.4266808416f, -0.001994676038f})
+        };
+        const size_t offs[2] = {49u, 85u};
+        const uint32_t ticks[2] = {tick_l, tick_r};
+        for (int h = 0; h < 2; ++h) {
+            HvrQuat q_oi = QuatNormalize(QuatMultiply(q_oxr_ring, q_r_imu[h]));
+            HvrVec3 a_imu = QuatRotateVec3(QuatConjugate(q_oi), {0.0f, 9.80665f, 0.0f});
+            WriteU32BE(out_pkt + offs[h] + 1, ticks[h]);
+            WriteI16LE(out_pkt + offs[h] + 5, static_cast<int16_t>(std::lround(a_imu.x / 0.004788403864949942f)));
+            WriteI16LE(out_pkt + offs[h] + 7, static_cast<int16_t>(std::lround(a_imu.y / 0.004788403864949942f)));
+            WriteI16LE(out_pkt + offs[h] + 9, static_cast<int16_t>(std::lround(a_imu.z / 0.004788403864949942f)));
+            out_pkt[offs[h] + 23] = 0x64;
+            out_pkt[offs[h] + 24] = 100;
+        }
+        out_pkt[124] = 1;
+        out_pkt[125] = 1;
+    };
+
+    for (int i = 0; i < 10; ++i) {
+        uint8_t lpkt[128]{};
+        build_level_pkt(1000u + static_cast<uint32_t>(i * 40), 2000u + static_cast<uint32_t>(i * 40), lpkt);
+        tracker.ProcessHidReport(lpkt, sizeof(lpkt), t_base + i * 4000000LL, head);
+    }
+
+    // 4. Synthetic 30Hz Dual-Camera 640x480 IR LED Constellation 6DoF Tracking Test
+    // Project all camera-facing LEDs of Left @ (-0.18, -0.10, -0.45) and Right @ (+0.20, -0.08, -0.50)
+    // into Par-CG012's toed-out (+/-21.5 deg) 1280x480 stereo IR image!
+    const HvrVec3 true_L_head{-0.18f, -0.10f, -0.45f};
+    const HvrVec3 true_R_head{+0.20f, -0.08f, -0.50f};
+    const float half_b = cal.baseline_meters * 0.5f;
+    const float toe_rad = cal.stereo_toe_out_deg * kDegToRad;
+    const HvrQuat q_l_inv = QuatConjugate(QuatFromEulerRad(+toe_rad, 0.0f, 0.0f));
+    const HvrQuat q_r_inv = QuatConjugate(QuatFromEulerRad(-toe_rad, 0.0f, 0.0f));
+    StereoVioTracker proj_helper;
+    proj_helper.Configure(cal);
+
+    auto render_ir_frame = [&](const HvrVec3& posL_h, const HvrVec3& posR_h, std::vector<uint8_t>& img1280x480) {
+        img1280x480.assign(1280 * 480, 2);
+        auto splat_led = [&](int x_off, float u, float v) {
+            int iu = static_cast<int>(std::lround(u));
+            int iv = static_cast<int>(std::lround(v));
+            for (int dy = -2; dy <= 2; ++dy) {
+                int y = iv + dy;
+                if (y < 2 || y >= 478) continue;
+                for (int dx = -2; dx <= 2; ++dx) {
+                    int x = iu + dx;
+                    if (x < 2 || x >= 638) continue;
+                    float r2 = (static_cast<float>(x) - u) * (static_cast<float>(x) - u) +
+                               (static_cast<float>(y) - v) * (static_cast<float>(y) - v);
+                    uint8_t val = static_cast<uint8_t>(std::clamp(245.0f * std::exp(-r2 * 0.55f), 0.0f, 255.0f));
+                    uint8_t& dst = img1280x480[static_cast<size_t>(y * 1280 + x_off + x)];
+                    if (val > dst) dst = val;
+                }
+            }
+        };
+
+        const HvrVec3 pos_h[2] = {posL_h, posR_h};
+        for (int h = 0; h < 2; ++h) {
+            for (int k = 0; k < 16; ++k) {
+                HvrVec3 lp{}, ln{};
+                HvrControllerTracker::GetLedModelOxr(static_cast<uint8_t>(h), k, lp, ln);
+                HvrVec3 p_head = Vec3Add(pos_h[h], lp);
+                // Camera-facing check against headset origin
+                HvrVec3 to_cam = Vec3Scale(p_head, -1.0f / std::max(0.05f, Vec3Length(p_head)));
+                float nd = ln.x * to_cam.x + ln.y * to_cam.y + ln.z * to_cam.z;
+                if (nd < 0.05f) continue;
+
+                HvrVec3 p_camL = QuatRotateVec3(q_l_inv, Vec3Sub(p_head, {-half_b, 0.0f, 0.0f}));
+                HvrVec3 p_camR = QuatRotateVec3(q_r_inv, Vec3Sub(p_head, {+half_b, 0.0f, 0.0f}));
+                float u = 0.0f, v = 0.0f;
+                if (proj_helper.ProjectPointScaled(p_camL, u, v, 2.0f)) splat_led(0, u, v);
+                if (proj_helper.ProjectPointScaled(p_camR, u, v, 2.0f)) splat_led(640, u, v);
+            }
+        }
+    };
+
+    std::vector<uint8_t> ir_img;
+    render_ir_frame(true_L_head, true_R_head, ir_img);
+
+    int64_t t_ir = t_base + 50000000LL;
+    for (int f = 0; f < 6; ++f) {
+        uint8_t lpkt[128]{};
+        build_level_pkt(2000u + static_cast<uint32_t>(f * 100), 3000u + static_cast<uint32_t>(f * 100), lpkt);
+        tracker.ProcessHidReport(lpkt, sizeof(lpkt), t_ir + f * 33333333LL, head);
+        tracker.ProcessIrStereoFrame(ir_img.data(), 640, 480, 1280, t_ir + f * 33333333LL, head);
+    }
+
+    int64_t t_eval = t_ir + 5 * 33333333LL + 5000000LL;
+    HvrControllerState stL{}, stR{};
+    bool gotL = tracker.GetControllerState(0, t_eval, head, stL);
+    bool gotR = tracker.GetControllerState(1, t_eval, head, stR);
+    auto cs = tracker.GetStats(t_eval);
+
+    HvrVec3 expL = Vec3Add(head.position, true_L_head);
+    HvrVec3 expR = Vec3Add(head.position, true_R_head);
+    float errL = Vec3Length(Vec3Sub(stL.pose.position, expL));
+    float errR = Vec3Length(Vec3Sub(stR.pose.position, expR));
+    std::printf("  [Ctrl6DoF IR Stereo] L: leds=%u err=%.4fm pos=(%+.3f,%+.3f,%+.3f) | R: leds=%u err=%.4fm pos=(%+.3f,%+.3f,%+.3f)\n",
+                cs.matched_ir_leds[0], errL, stL.pose.position.x, stL.pose.position.y, stL.pose.position.z,
+                cs.matched_ir_leds[1], errR, stR.pose.position.x, stR.pose.position.y, stR.pose.position.z);
+    Check(gotL && gotR && cs.optical_6dof_active[0] && cs.optical_6dof_active[1] &&
+          cs.matched_ir_leds[0] >= 4 && cs.matched_ir_leds[1] >= 4 &&
+          errL < 0.015f && errR < 0.015f,
+          "Par-CG012 30Hz Stereo IR LED 6DoF tracks both controllers within <1.5cm with >=4 matched LEDs each");
+
+    // 5. Occlusion fallback: after 1.0s without IR frames (still receiving HID), controller smoothly blends to 3DoF elbow model
+    int64_t t_occ = t_eval + 1000000000LL;
+    {
+        uint8_t lpkt[128]{};
+        build_level_pkt(9000u, 9000u, lpkt);
+        tracker.ProcessHidReport(lpkt, sizeof(lpkt), t_occ, head);
+    }
+    HvrControllerState stL_occ{};
+    bool gotL_occ = tracker.GetControllerState(0, t_occ, head, stL_occ);
+    auto cs_occ = tracker.GetStats(t_occ);
+    Check(gotL_occ && !cs_occ.optical_6dof_active[0] &&
+          std::isfinite(stL_occ.pose.position.x) && stL_occ.pose.position.x < head.position.x &&
+          stL_occ.pose.position.z < head.position.z,
+          "Occluded controller smoothly transitions to anatomical 3DoF elbow-model fallback");
+
+    // 6. Fast variance-based stationary gyro bias cancellation (simulating real +2.0 deg/s hardware zero-rate offset)
+    {
+        HvrControllerTracker bias_tr;
+        HvrPose hp = PoseIdentity();
+        hp.position = {0.0f, 1.25f, 0.0f};
+        const HvrQuat q_oxr_ring{0.0f, 0.0f, 0.70710678f, 0.70710678f};
+        const HvrQuat q_oi_L = QuatNormalize(QuatMultiply(
+            q_oxr_ring, QuatNormalize({0.001290412318f, -0.9120455477f, -0.002399960269f, -0.4100798629f})));
+        const HvrVec3 a_imu = QuatRotateVec3(QuatConjugate(q_oi_L), {0.0f, 9.80665f, 0.0f});
+        const HvrVec3 g_imu = QuatRotateVec3(QuatConjugate(q_oi_L), {0.020f, 0.035f, -0.015f}); // ~2.5 deg/s constant offset!
+
+        float yaw_after_warmup = 0.0f;
+        float yaw_after_2s = 0.0f;
+        for (int i = 0; i < 250; ++i) {
+            uint8_t bpkt[128]{};
+            bpkt[0] = 0x01;
+            bpkt[44] = 0x80; bpkt[45] = 0x81; bpkt[46] = 0x00; bpkt[47] = 0x49; bpkt[48] = 0x20;
+            WriteU32BE(bpkt + 50, static_cast<uint32_t>(1000 + i * 100)); // 100Hz hardware ticks
+            WriteI16LE(bpkt + 54, static_cast<int16_t>(std::lround(a_imu.x / 0.004788403864949942f)));
+            WriteI16LE(bpkt + 56, static_cast<int16_t>(std::lround(a_imu.y / 0.004788403864949942f)));
+            WriteI16LE(bpkt + 58, static_cast<int16_t>(std::lround(a_imu.z / 0.004788403864949942f)));
+            WriteI16LE(bpkt + 60, static_cast<int16_t>(std::lround(g_imu.x / 0.0021305279806256294f)));
+            WriteI16LE(bpkt + 62, static_cast<int16_t>(std::lround(g_imu.y / 0.0021305279806256294f)));
+            WriteI16LE(bpkt + 64, static_cast<int16_t>(std::lround(g_imu.z / 0.0021305279806256294f)));
+            bpkt[72] = 0x64; bpkt[73] = 100; bpkt[124] = 1;
+            int64_t ts = t_base + static_cast<int64_t>(i) * 10000000LL;
+            bias_tr.ProcessHidReport(bpkt, sizeof(bpkt), ts, hp);
+            if (i == 40 || i == 240) {
+                HvrControllerState s{};
+                bias_tr.GetControllerState(0, ts, hp, s);
+                float ydeg = QuatExtractYawRad(s.pose.orientation) * kRadToDeg;
+                if (i == 40) yaw_after_warmup = ydeg;
+                if (i == 240) yaw_after_2s = ydeg;
+            }
+        }
+        Check(std::fabs(yaw_after_2s - yaw_after_warmup) < 0.25f,
+              "Fast variance-based gyro bias cancels 2.5 deg/s offset to <0.25 deg drift over 2s");
+
+        // Verify haptics stay muted by default
+        bias_tr.QueueHaptic(0, 0.8f, 0.1f);
+        uint8_t dummy_hap[64]{};
+        Check(!bias_tr.IsHapticsEnabled() && !bias_tr.PopPendingHapticReport(t_base + 5000000000LL, dummy_hap),
+              "Hardware haptics remain disabled by default");
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -804,6 +1091,7 @@ int main(int argc, char** argv) {
     TestHidPacketDecoderAndEdid();
     TestConfigsAndShaders();
     TestStereoVio6DoF();
+    TestParCg012DualControllerTracker();
     TestAtwLateLatchingAndReprojection();
     TestOpenXrEndToEndViaKhronosLoader(runtime_json, loader_dll);
 
