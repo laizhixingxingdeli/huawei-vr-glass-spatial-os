@@ -119,7 +119,23 @@ namespace HvrGlass.Input
         SwapEyes,
 
         // 5-8s Voice Undo Safety Net ("撤销 / 还原刚才")
-        UndoLastAction
+        UndoLastAction,
+
+        // Interaction EQ: Quiet Dismiss / Sleep ("不用了 / 下去吧 / 退下 / 闭嘴")
+        DismissAssistant,
+
+        // Real-Time AI Live Translation Subtitles ("开启实时翻译字幕 / 开启双语字幕 / 双语字幕常驻显示")
+        LiveSubtitlesOn,
+        LiveSubtitlesOff,
+        LiveSubtitlesPinOn,
+        LiveSubtitlesPinOff,
+
+        // Deep Embedded Browser JS Voice Controls ("点开第2个视频 / 关掉弹幕 / 最高画质 / 跳过片头")
+        BrowserClickVideoIndex,
+        BrowserDanmakuOn,
+        BrowserDanmakuOff,
+        BrowserHighestQuality,
+        SkipIntro
     }
 
     public struct HvrVoiceIntent
@@ -162,29 +178,47 @@ namespace HvrGlass.Input
                 RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
         private static readonly Regex HomophoneIpdRegex = new Regex(@"[瞳同铜童桐彤统][距具锯句巨剧聚据局]", RegexOptions.Compiled);
+        private static readonly Regex HomophoneAdjustIpdRegex = new Regex(@"(调整|调大|调小|调|改|设|把)从[距具]", RegexOptions.Compiled);
+        private static readonly Regex HomophoneGhostingRegex = new Regex(@"(有点|感觉|画面|眼睛|出现|还有|没有|太)[从宠重][硬劲影意]", RegexOptions.Compiled);
+        private static readonly Regex HomophoneConvergenceRegex = new Regex(@"[会汇][聚巨][脚角]", RegexOptions.Compiled);
         private static readonly Regex HomophoneSuperSampleRegex = new Regex(@"超[采才彩材踩][样养羊杨央]", RegexOptions.Compiled);
         private static readonly Regex HomophoneRenderScaleRegex = new Regex(@"[采才彩材踩][样养羊杨央][率律虑绿旅]", RegexOptions.Compiled);
         private static readonly Regex HomophoneSharpnessRegex = new Regex(@"[锐瑞睿][化话画划]", RegexOptions.Compiled);
         private static readonly Regex HomophoneDistortionRegex = new Regex(@"(光学|反|开启|关闭)[畸机基积激鸡][变便辨遍]", RegexOptions.Compiled);
         private static readonly Regex HomophoneReclinedRegex = new Regex(@"[躺汤堂倘趟][看砍][模魔摩][式室事]", RegexOptions.Compiled);
+        private static readonly Regex HomophoneFastSeekRegex = new Regex(@"快点\s*([0-9一二两三四五六七八九十]+)\s*(秒|分)", RegexOptions.Compiled);
 
         /// <summary>
-        /// Whisper 常见 VR 专业术语同音字纠错归一化（基于拼音声韵母字符类，大幅提高口语与轻声识别命中率）。
+        /// ASR 常见 VR 专业术语同音字纠错归一化（基于拼音声韵母字符类，大幅提高口语与轻声识别命中率）。
         /// </summary>
         public static string NormalizeAsrHomophones(string text)
         {
             if (string.IsNullOrWhiteSpace(text)) return string.Empty;
             string s = HomophoneIpdRegex.Replace(text, "瞳距");
+            s = HomophoneAdjustIpdRegex.Replace(s, "$1瞳距");
+            s = HomophoneGhostingRegex.Replace(s, "$1重影");
+            s = HomophoneConvergenceRegex.Replace(s, "汇聚角");
             s = HomophoneSuperSampleRegex.Replace(s, "超采样");
             s = HomophoneRenderScaleRegex.Replace(s, "采样率");
             s = HomophoneSharpnessRegex.Replace(s, "锐化");
             s = HomophoneDistortionRegex.Replace(s, "$1畸变");
             s = HomophoneReclinedRegex.Replace(s, "躺看模式");
+            s = s.Replace("看劲舞", "看近物").Replace("看《禁物》", "看近物").Replace("看禁物", "看近物");
             s = s.Replace("简贴板", "剪贴板").Replace("剪贴版", "剪贴板").Replace("粘贴板", "剪贴板");
             s = s.Replace("斗鸡眼", "斗鸡眼").Replace("抖鸡眼", "斗鸡眼").Replace("豆鸡眼", "斗鸡眼");
             s = s.Replace("六自由度", "6DoF").Replace("三自由度", "3DoF");
             s = s.Replace("字好", "字号").Replace("自号", "字号");
             s = s.Replace("回主业", "回主页").Replace("主业", "主页");
+            s = s.Replace("强力拉满", "采样率拉满").Replace("强力调到", "采样率调到");
+            s = s.Replace("响音响一", "小艺小艺").Replace("小音响一", "小艺小艺").Replace("响音", "小艺");
+            s = s.Replace("弹木", "弹幕").Replace("淡幕", "弹幕").Replace("单幕", "弹幕");
+            s = s.Replace("同生字幕", "同声字幕").Replace("同声译", "同声翻译").Replace("实实字幕", "实时字幕");
+            s = s.Replace("双一只木", "双语字幕").Replace("双语木", "双语字幕").Replace("开取双语", "开启双语");
+            s = s.Replace("长柱显示", "常驻显示").Replace("长险", "常驻");
+            s = s.Replace("逗鸡眼", "斗鸡眼").Replace("调整重剧", "调整瞳距").Replace("重剧", "瞳距");
+            s = s.Replace("再会计", "再快进").Replace("再快捷", "再快进").Replace("快剪", "快进").Replace("再快几", "再快进");
+            s = HomophoneFastSeekRegex.Replace(s, "快进$1$2");
+            s = s.Replace("签下一个", "切下一个").Replace("调整倍数", "调整倍速");
             return s;
         }
 
@@ -293,7 +327,26 @@ namespace HvrGlass.Input
             }
 
             string lower = cleanedAiQuery.ToLowerInvariant();
-            visualSource = ClassifyVisualSource(lower, activePassthroughMode);
+
+            // 优先放行高确定性交互/开关指令（退下休眠、撤销、实时翻译字幕开关），绝不误触发视觉识图或云端闲聊！
+            HvrVoiceIntent priorityFast = Parse(cleanedAiQuery, defaultToSearchWhenUnmatched: false);
+            if (priorityFast.Kind == HvrVoiceIntentKind.DismissAssistant ||
+                priorityFast.Kind == HvrVoiceIntentKind.UndoLastAction ||
+                priorityFast.Kind == HvrVoiceIntentKind.LiveSubtitlesOn ||
+                priorityFast.Kind == HvrVoiceIntentKind.LiveSubtitlesOff ||
+                priorityFast.Kind == HvrVoiceIntentKind.LiveSubtitlesPinOn ||
+                priorityFast.Kind == HvrVoiceIntentKind.LiveSubtitlesPinOff ||
+                priorityFast.Kind == HvrVoiceIntentKind.BrowserClickVideoIndex ||
+                priorityFast.Kind == HvrVoiceIntentKind.BrowserDanmakuOn ||
+                priorityFast.Kind == HvrVoiceIntentKind.BrowserDanmakuOff ||
+                priorityFast.Kind == HvrVoiceIntentKind.BrowserHighestQuality ||
+                priorityFast.Kind == HvrVoiceIntentKind.SkipIntro)
+            {
+                fastIntent = priorityFast;
+                return false;
+            }
+
+            visualSource = ClassifyVisualSource(lower, activePassthroughMode, hasActiveMediaScreen: browserOpen);
 
             if (visualSource != HvrAiVisualSource.None)
             {
@@ -339,6 +392,14 @@ namespace HvrGlass.Input
             string lowerQuery,
             HvrGlass.Core.HvrPassthroughMode activePassthroughMode)
         {
+            return ClassifyVisualSource(lowerQuery, activePassthroughMode, hasActiveMediaScreen: false);
+        }
+
+        public static HvrAiVisualSource ClassifyVisualSource(
+            string lowerQuery,
+            HvrGlass.Core.HvrPassthroughMode activePassthroughMode,
+            bool hasActiveMediaScreen)
+        {
             if (string.IsNullOrEmpty(lowerQuery))
             {
                 return HvrAiVisualSource.None;
@@ -361,10 +422,25 @@ namespace HvrGlass.Input
                 "画面", "屏幕里", "屏幕上的", "屏幕上", "视频里", "网页里", "网页上",
                 "字幕", "上面写的", "写着什么", "写了什么", "翻译", "生肉",
                 "总结这个", "总结当前", "总结一下这", "这是什么电影", "这是什么动漫", "这是什么番",
-                "这是哪一部", "这是哪一集", "这个人是谁", "图里", "照片里", "现在播的");
+                "这是哪一部", "这是哪一集", "这个人是谁", "图里", "照片里", "现在播的",
+                "这个视频讲", "这视频讲", "讲的是什么");
             if (asksScreen)
             {
                 return HvrAiVisualSource.ActiveScreen;
+            }
+
+            // 2b. 主动隐式视觉指代（无需用户生硬说出“画面/字幕”，看片或浏览时自然指代“这个人/这演员/穿的什么/哪拍的/怎么这么糊”即自动附带当前单眼截帧）
+            bool asksImplicitVisual = ContainsAny(
+                lowerQuery,
+                "这个人", "这演员", "这女的", "这男的", "女主角", "男主角", "主角是谁", "谁演的",
+                "穿的什么", "这句话什么意思", "这句啥意思", "刚才那句", "哪拍的", "在哪拍",
+                "这是哪里", "什么地方拍", "怎么这么糊", "为什么这么糊", "为什么糊", "怎么糊了",
+                "为什么花屏", "怎么花屏", "怎么重影");
+            if (asksImplicitVisual)
+            {
+                return activePassthroughMode == HvrGlass.Core.HvrPassthroughMode.FullStereo && !hasActiveMediaScreen
+                    ? HvrAiVisualSource.PassthroughCamera
+                    : HvrAiVisualSource.ActiveScreen;
             }
 
             // 3. 泛指“看看这是什么 / 眼前是什么”：若当前开着 3D 透视则拍现实透视相机，否则抓虚拟巨幕画面
@@ -409,6 +485,65 @@ namespace HvrGlass.Input
                 ContainsAny(lower, "撤销刚才", "还原刚才", "撤回刚才", "恢复刚才的", "撤销一下", "撤回一下", "还原一下", "回退一下"))
             {
                 res.Kind = HvrVoiceIntentKind.UndoLastAction;
+                return res;
+            }
+
+            // 0b. 交互情商：本地毫秒级退下/静默休眠（立刻闭嘴 + 收起 HUD + 清空追问窗，绝不发云端浪费延迟）
+            if (EqualsAny(lower, "不用了", "下去吧", "退下", "退下吧", "没事了", "闭嘴", "结束对话", "算了", "算了没事", "没事", "没啥事", "休息吧", "不需要了", "先不用了", "好了没事了", "没别的事了") ||
+                ContainsAny(lower, "不用了下去", "下去吧", "退下吧", "先退下", "结束对话", "关闭对话", "你下去吧", "没事了你下去", "闭嘴吧", "别说了", "停下别说了"))
+            {
+                res.Kind = HvrVoiceIntentKind.DismissAssistant;
+                return res;
+            }
+
+            // 0c. 实时 AI 双语同声翻译字幕开关与常驻模式（优先于普通本地外挂字幕开关与云端“翻译”关键词）
+            if (ContainsAny(lower, "取消字幕常驻", "取消常驻", "关闭字幕常驻", "自动隐藏字幕"))
+            {
+                res.Kind = HvrVoiceIntentKind.LiveSubtitlesPinOff;
+                return res;
+            }
+            if (ContainsAny(lower, "双语字幕常驻", "字幕常驻", "常驻显示", "一直显示字幕", "字幕一直显示"))
+            {
+                res.Kind = HvrVoiceIntentKind.LiveSubtitlesPinOn;
+                return res;
+            }
+            if (ContainsAny(lower, "关闭实时翻译", "关掉实时翻译", "关闭实时字幕", "关掉实时字幕", "关闭同声字幕", "关掉同声字幕", "关闭同声翻译", "关掉同声翻译", "关闭ai字幕", "关掉ai字幕", "停止实时翻译", "停止同声翻译", "关闭双语字幕", "关掉双语字幕", "取消双语字幕", "关闭双语"))
+            {
+                res.Kind = HvrVoiceIntentKind.LiveSubtitlesOff;
+                return res;
+            }
+            if (ContainsAny(lower, "开启实时翻译", "打开实时翻译", "开启实时字幕", "打开实时字幕", "开启同声字幕", "打开同声字幕", "开启同声翻译", "打开同声翻译", "开启ai字幕", "打开ai字幕", "实时翻译字幕", "同声翻译字幕", "实时双语字幕", "开启双语字幕", "打开双语字幕", "双语字幕", "开启双语", "双语翻译", "实时双语"))
+            {
+                res.Kind = HvrVoiceIntentKind.LiveSubtitlesOn;
+                return res;
+            }
+
+            // 0d. 深度内置浏览器语音控网页（点开第N个视频 / 弹幕开关 / 最高画质 / 跳过片头）
+            if (TryParseClickVideoCardIndex(lower, out int videoCardIdx))
+            {
+                res.Kind = HvrVoiceIntentKind.BrowserClickVideoIndex;
+                res.FloatArgument = videoCardIdx;
+                return res;
+            }
+            if (ContainsAny(lower, "关闭弹幕", "关掉弹幕", "关弹幕", "隐藏弹幕", "别开弹幕"))
+            {
+                res.Kind = HvrVoiceIntentKind.BrowserDanmakuOff;
+                return res;
+            }
+            if (ContainsAny(lower, "打开弹幕", "开启弹幕", "开弹幕", "显示弹幕"))
+            {
+                res.Kind = HvrVoiceIntentKind.BrowserDanmakuOn;
+                return res;
+            }
+            if (ContainsAny(lower, "最高画质", "切最高画质", "切换最高画质", "切最高清", "调最高画质", "调最高清晰度", "切4k画质", "切换4k画质"))
+            {
+                res.Kind = HvrVoiceIntentKind.BrowserHighestQuality;
+                return res;
+            }
+            if (ContainsAny(lower, "跳过片头", "跳片头", "跳过op", "跳过开头"))
+            {
+                res.Kind = HvrVoiceIntentKind.SkipIntro;
+                res.FloatArgument = 90f;
                 return res;
             }
 
@@ -495,7 +630,7 @@ namespace HvrGlass.Input
                 res.Kind = HvrVoiceIntentKind.OpenIn3DCinema;
                 return res;
             }
-            if (ContainsAny(lower, "返回桌面", "回到桌面", "返回主桌面", "应用桌面", "退出播放器", "主菜单",
+            if (ContainsAny(lower, "返回桌面", "回到桌面", "返回主桌面", "应用桌面", "退出播放器", "退出视频", "主菜单",
                             "回主页", "返回主页", "回到主页", "打开主页", "去主页", "主界面", "回主界面", "返回首页", "回到首页") ||
                 EqualsAny(lower, "主页", "主桌面", "桌面"))
             {
@@ -884,7 +1019,7 @@ namespace HvrGlass.Input
                 res.Kind = HvrVoiceIntentKind.Play;
                 return res;
             }
-            if (ContainsAny(lower, "下一集", "下一部", "下一个", "切歌"))
+            if (ContainsAny(lower, "下一集", "下一部", "下一个", "切下一个", "切歌"))
             {
                 res.Kind = HvrVoiceIntentKind.NextVideo;
                 return res;
@@ -951,7 +1086,7 @@ namespace HvrGlass.Input
                 res.Kind = HvrVoiceIntentKind.AutofocusOn;
                 return res;
             }
-            if (ContainsAny(lower, "关闭单眼", "退出单眼", "恢复双目", "双目立体模式", "开启双目"))
+            if (ContainsAny(lower, "关闭单眼", "退出单眼", "恢复双目", "双目立体模式", "开启双目", "切回3d", "切回双目", "恢复3d"))
             {
                 res.Kind = HvrVoiceIntentKind.SingleEyeOff;
                 return res;
@@ -1063,6 +1198,48 @@ namespace HvrGlass.Input
             return fallbackSec;
         }
 
+        private static bool TryParseClickVideoCardIndex(string lower, out int oneBasedIndex)
+        {
+            oneBasedIndex = 0;
+            if (string.IsNullOrEmpty(lower)) return false;
+
+            Match m = Regex.Match(
+                lower,
+                @"(?:点开|点击|打开|播放|看|选|进入)?\s*第\s*([0-9一二两三四五六七八九十]{1,3})\s*(?:个|条|部|项)?\s*(?:视频|结果|作品|卡片|影片)?$");
+            if (!m.Success)
+            {
+                m = Regex.Match(
+                    lower,
+                    @"(?:点开|点击|打开|播放|看|选)\s*第\s*([0-9一二两三四五六七八九十]{1,3})\s*(?:个|条|部|项)");
+            }
+            if (!m.Success) return false;
+
+            // 必须带动词或“视频/结果/个”避免误拦截“第2集/第3分钟”
+            if (lower.Contains("集") || lower.Contains("分钟") || lower.Contains("秒") || lower.Contains("步"))
+            {
+                return false;
+            }
+            if (!ContainsAny(lower, "点开", "点击", "打开", "播放", "视频", "结果", "个", "条", "部"))
+            {
+                return false;
+            }
+
+            string rawNum = m.Groups[1].Value;
+            if (int.TryParse(rawNum, out int n) && n >= 1 && n <= 20)
+            {
+                oneBasedIndex = n;
+                return true;
+            }
+
+            int cn = (int)Math.Round(ParseSimpleChineseNumber(rawNum));
+            if (cn >= 1 && cn <= 20)
+            {
+                oneBasedIndex = cn;
+                return true;
+            }
+            return false;
+        }
+
         private static float ParseSimpleChineseNumber(string s)
         {
             if (s.Contains("九十")) return 90f;
@@ -1072,8 +1249,17 @@ namespace HvrGlass.Input
             if (s.Contains("三十")) return 30f;
             if (s.Contains("二十")) return 20f;
             if (s.Contains("十五")) return 15f;
+            if (s.Contains("十四")) return 14f;
+            if (s.Contains("十三")) return 13f;
+            if (s.Contains("十二")) return 12f;
+            if (s.Contains("十一")) return 11f;
             if (s.Contains("十")) return 10f;
+            if (s.Contains("九")) return 9f;
+            if (s.Contains("八")) return 8f;
+            if (s.Contains("七")) return 7f;
+            if (s.Contains("六")) return 6f;
             if (s.Contains("五")) return 5f;
+            if (s.Contains("四")) return 4f;
             if (s.Contains("三")) return 3f;
             if (s.Contains("两") || s.Contains("二")) return 2f;
             if (s.Contains("一")) return 1f;

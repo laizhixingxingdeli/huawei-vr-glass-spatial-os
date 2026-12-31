@@ -191,6 +191,20 @@ namespace HvrGlass.UI
             _autoHideTimer = holdAfterSpeechSec;
         }
 
+        public void AttachUndoToActiveCard(Action undoAction)
+        {
+            if (undoAction == null) return;
+            _pendingUndoAction = undoAction;
+            if (_btnAiUndo != null && _mode == HudVisualMode.AiReadingCard)
+            {
+                _btnAiUndo.Root.SetActive(true);
+            }
+            if (_btnSilentUndo != null && _mode == HudVisualMode.SilentControlPill)
+            {
+                _btnSilentUndo.Root.SetActive(true);
+            }
+        }
+
         public void HideImmediate()
         {
             _mode = HudVisualMode.Hidden;
@@ -278,7 +292,9 @@ namespace HvrGlass.UI
                 _autoHideTimer = 0f;
                 if (_listenLabel != null)
                 {
-                    _listenLabel.text = "正在聆听… 请说出指令或问题";
+                    _listenLabel.text = string.IsNullOrEmpty(message)
+                        ? "正在聆听… 请说出指令或问题"
+                        : HvrGlassTheme.Truncate(message, 26);
                 }
             }
             else if (state == HvrVoiceServiceState.Transcribing)
