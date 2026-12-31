@@ -49,11 +49,11 @@ if ((Test-Path $AsrPython) -and (Test-Path $AsrDaemon)) {
     $asrAlive = $false
     try {
         $resp = Invoke-RestMethod -Uri "http://127.0.0.1:17890/health" -TimeoutSec 1 -ErrorAction Stop
-        if ($resp.ok -and $null -ne $resp.ai_provider) { $asrAlive = $true }
+        if ($resp.ok -and $null -ne $resp.full_duplex_ws -and $null -ne $resp.live_subtitles_supported -and $null -ne $resp.aec_active_device) { $asrAlive = $true }
     } catch {}
     if (-not $asrAlive) {
-        Write-Host "[INFO] 正在后台预热眼镜双麦 RTX 4070S Whisper + 云端 AI 视觉/TTS 守护引擎..." -ForegroundColor Cyan
-        Start-Process -FilePath $AsrPython -ArgumentList @("`"$AsrDaemon`"", "--port", "17890") -WindowStyle Hidden | Out-Null
+        Write-Host "[INFO] 正在后台预热眼镜双麦全双工语音引擎 (KWS/VAD + Whisper GPU + 本地高拟真 Kokoro TTS + 同声字幕)..." -ForegroundColor Cyan
+        Start-Process -FilePath $AsrPython -ArgumentList @("`"$AsrDaemon`"", "--port", "17890", "--ws-port", "17891") -WindowStyle Hidden | Out-Null
     }
 }
 

@@ -1,10 +1,13 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Net;
+using System.Net.WebSockets;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 using HvrGlass.Core;
 using UnityEngine;
 
@@ -49,11 +52,27 @@ namespace HvrGlass.Input
     public sealed class HvrVoiceAssistantService : MonoBehaviour
     {
         private const string DaemonBaseUrl = "http://127.0.0.1:17890";
+        private const string DaemonWsUrl = "ws://127.0.0.1:17891";
+
+        private struct WsOutboundFrame
+        {
+            public bool IsBinary;
+            public byte[] Data;
+        }
 
         private readonly HvrGlassesMicRecorder _recorder = new HvrGlassesMicRecorder();
         private readonly HvrGlassesSpeakerPlayer _speaker = new HvrGlassesSpeakerPlayer();
         private readonly object _queueLock = new object();
         private readonly Queue<Action> _mainThreadActions = new Queue<Action>();
+
+        private CancellationTokenSource _wsCts;
+        private readonly ConcurrentQueue<WsOutboundFrame> _wsSendQueue = new ConcurrentQueue<WsOutboundFrame>();
+        private readonly SemaphoreSlim _wsSendSignal = new SemaphoreSlim(0);
+        private volatile bool _isFullDuplexConnected;
+        private int _pendingAudioFrameCount;
+        private int _activeStreamSpeechId;
+        private string _lastSentWsStateJson = string.Empty;
+        private bool _voiceBargeInEnabled = true;
 
         private bool _daemonSpawnAttempted;
         private volatile bool _isDaemonReady;
@@ -74,18 +93,33 @@ namespace HvrGlass.Input
         private float _speakerEchoCooldownTimer;
         private float _pendingPostChimeListenDelay = -1f;
         private float _followUpGraceTimer;
+        private float _followUpWindowDuration = AiFollowUpDurationSeconds;
         private const float AiFollowUpDurationSeconds = 7.5f;
+        private const float FineTuneFollowUpDurationSeconds = 5.0f;
         private bool _lastTurnWasAiDialogue;
+        private bool _liveSubtitlesEnabled;
+        private string _lastSentAsrContextKey = string.Empty;
         private int _activeTtsFeedbackId;
         private byte[] _cachedTwoToneWakeChimeWav;
         private byte[] _cachedOneShotAckChimeWav;
 
         public HvrVoiceServiceState State { get; private set; } = HvrVoiceServiceState.Idle;
         public bool AlwaysOnWakeEnabled => _alwaysOnWakeEnabled;
-        public bool IsStandbyWakeListening => _recorder.IsStandbyListening;
+        public bool IsFullDuplexConnected => _isFullDuplexConnected;
+        public bool VoiceBargeInEnabled
+        {
+            get => _voiceBargeInEnabled;
+            set
+            {
+                _voiceBargeInEnabled = value;
+                SyncFullDuplexStateIfChanged(force: true);
+            }
+        }
+        public bool IsStandbyWakeListening => _recorder.IsStandbyListening || (_isFullDuplexConnected && _recorder.IsHardwareStreamOpen);
         public bool IsInFollowUpWindow => _followUpGraceTimer > 0f;
         public float FollowUpRemainingSeconds => Mathf.Max(0f, _followUpGraceTimer);
-        public float FollowUpProgress01 => Mathf.Clamp01(_followUpGraceTimer / AiFollowUpDurationSeconds);
+        public float FollowUpProgress01 => Mathf.Clamp01(_followUpGraceTimer / Mathf.Max(0.5f, _followUpWindowDuration));
+        public bool IsLiveSubtitlesEnabled => _liveSubtitlesEnabled;
         public bool IsListening => State == HvrVoiceServiceState.Listening;
         public bool IsTranscribing => State == HvrVoiceServiceState.Transcribing;
         public bool IsThinking => State == HvrVoiceServiceState.Thinking;
@@ -108,6 +142,9 @@ namespace HvrGlass.Input
         public event Action<HvrAiAssistantResponse> OnAiResponseReady;
         public event Action<string> OnVoiceNotice;
         public event Action<float> OnAudioDuckingChanged;
+        public event Action<string> OnBargeInTriggered;
+        public event Action<HvrLiveSubtitleEvent> OnLiveSubtitleReceived;
+        public event Action<bool> OnLiveSubtitlesStateChanged;
 
         public static HvrVoiceAssistantService EnsureInstalled(Transform parent = null)
         {
@@ -131,6 +168,7 @@ namespace HvrGlass.Input
             _cachedOneShotAckChimeWav = HvrGlassesSpeakerPlayer.GenerateWakeChimeWav(false);
             _recorder.OnUtteranceFinished += HandleUtteranceFinished;
             _recorder.OnWakeCandidateUtterance += HandleWakeCandidateUtterance;
+            _recorder.OnRawPcm16Chunk += HandleRawMicPcmChunk;
             _recorder.OnCancelledOrError += HandleRecorderCancelled;
             _speaker.OnPlaybackFinished += HandleSpeakerPlaybackFinished;
         }
@@ -142,12 +180,18 @@ namespace HvrGlass.Input
             {
                 _recorder.SetStandbyWakeEnabled(true, out string _);
             }
+            if (Application.isPlaying)
+            {
+                StartFullDuplexWebSocketLoop();
+            }
         }
 
         private void OnDestroy()
         {
+            StopFullDuplexWebSocketLoop();
             _recorder.OnUtteranceFinished -= HandleUtteranceFinished;
             _recorder.OnWakeCandidateUtterance -= HandleWakeCandidateUtterance;
+            _recorder.OnRawPcm16Chunk -= HandleRawMicPcmChunk;
             _recorder.OnCancelledOrError -= HandleRecorderCancelled;
             _speaker.OnPlaybackFinished -= HandleSpeakerPlaybackFinished;
             _recorder.Dispose();
@@ -185,15 +229,31 @@ namespace HvrGlass.Input
                 }
             }
 
-            _recorder.SuppressStandbyWakeCapture =
+            bool fdActive = _isFullDuplexConnected;
+            _recorder.FullDuplexStreamingMode = fdActive;
+            _recorder.UpdateLiveLevelInStandby = fdActive;
+
+            if (fdActive && !_recorder.IsHardwareStreamOpen && (_alwaysOnWakeEnabled || State == HvrVoiceServiceState.Listening))
+            {
+                _recorder.EnsureStreamingOpen(out string _);
+            }
+
+            _recorder.SuppressStandbyWakeCapture = !fdActive && (
                 _speaker.IsPlaying ||
                 _speakerEchoCooldownTimer > 0f ||
                 _pendingPostChimeListenDelay >= 0f ||
-                State != HvrVoiceServiceState.Idle;
+                State != HvrVoiceServiceState.Idle);
 
-            if (State == HvrVoiceServiceState.Listening || _recorder.IsStandbyListening)
+            if (State == HvrVoiceServiceState.Listening ||
+                _recorder.IsStandbyListening ||
+                (fdActive && _recorder.IsHardwareStreamOpen))
             {
                 _recorder.Tick(dt);
+            }
+
+            if (fdActive)
+            {
+                SyncFullDuplexStateIfChanged(force: false);
             }
 
             UpdateSmoothAudioDucking(dt);
@@ -225,7 +285,15 @@ namespace HvrGlass.Input
 
             if (State == HvrVoiceServiceState.Listening)
             {
-                _recorder.FinishImmediately();
+                if (_isFullDuplexConnected)
+                {
+                    SendWsControl("stop_listening");
+                    SetState(HvrVoiceServiceState.Transcribing, "正在识别…");
+                }
+                else
+                {
+                    _recorder.FinishImmediately();
+                }
                 return;
             }
 
@@ -238,6 +306,11 @@ namespace HvrGlass.Input
             {
                 // 允许取消过慢的网络请求并重新说话
                 Interlocked.Increment(ref _activeAiRequestId);
+                Interlocked.Increment(ref _activeStreamSpeechId);
+                if (_isFullDuplexConnected)
+                {
+                    SendWsControl("cancel");
+                }
                 StartListening();
                 return;
             }
@@ -254,6 +327,21 @@ namespace HvrGlass.Input
 
             StopSpeaking();
             EnsureLocalGpuDaemonWarmAsync();
+
+            if (_isFullDuplexConnected)
+            {
+                if (!_recorder.EnsureStreamingOpen(out string streamErr))
+                {
+                    SetState(HvrVoiceServiceState.Idle, streamErr);
+                    OnVoiceNotice?.Invoke(streamErr);
+                    return false;
+                }
+
+                SendWsControl("start_listening");
+                string micTagFd = _recorder.IsGlassesHardwareMic ? "眼镜双麦 CV10" : _recorder.ActiveDeviceName;
+                SetState(HvrVoiceServiceState.Listening, $"正在聆听 ({micTagFd}) · 可随时说话或打断…");
+                return true;
+            }
 
             bool canUsePreRoll = _recorder.IsStandbyListening;
             if (!_recorder.StartRecording(out string err, includePreRoll: canUsePreRoll))
@@ -272,7 +360,14 @@ namespace HvrGlass.Input
         {
             if (State == HvrVoiceServiceState.Listening)
             {
-                _recorder.Cancel("已取消语音输入");
+                if (_isFullDuplexConnected)
+                {
+                    SendWsControl("cancel");
+                }
+                else
+                {
+                    _recorder.Cancel("已取消语音输入");
+                }
                 SetState(HvrVoiceServiceState.Idle, "已取消");
             }
             else if (State == HvrVoiceServiceState.Speaking || _speaker.IsPlaying)
@@ -283,9 +378,14 @@ namespace HvrGlass.Input
 
         public void StopSpeaking()
         {
+            Interlocked.Increment(ref _activeStreamSpeechId);
             if (_speaker.IsPlaying)
             {
                 _speaker.Stop();
+            }
+            if (_isFullDuplexConnected)
+            {
+                SendWsControl("stop_speaking");
             }
             if (State == HvrVoiceServiceState.Speaking)
             {
@@ -309,18 +409,39 @@ namespace HvrGlass.Input
 
             StopSpeaking();
             int reqId = Interlocked.Increment(ref _activeAiRequestId);
+            int speechId = Interlocked.Increment(ref _activeStreamSpeechId);
 
             string visualBadge = visualSource == HvrAiVisualSource.ActiveScreen
                 ? " · 正在读取当前画面"
                 : (visualSource == HvrAiVisualSource.PassthroughCamera ? " · 正在读取透视双摄" : string.Empty);
             SetState(HvrVoiceServiceState.Thinking, $"AI 助手正在思考{visualBadge}...");
 
+            string visStr = visualSource == HvrAiVisualSource.ActiveScreen
+                ? "screen"
+                : (visualSource == HvrAiVisualSource.PassthroughCamera ? "passthrough" : "none");
+
+            // 优先走真全双工 WebSocket 流式问答通道：首句合成完毕立即流式发声，且全程支持随时插话打断！
+            if (_isFullDuplexConnected)
+            {
+                var wsQuery = new HvrVoiceStreamQueryMessage
+                {
+                    type = "assistant_query",
+                    request_id = reqId,
+                    speech_id = speechId,
+                    query = query.Trim(),
+                    visual_source = visStr,
+                    image_jpeg_base64 = imageJpegBase64 ?? string.Empty,
+                    tts_enabled = true,
+                    app_context = appContext ?? new HvrAiAppContext()
+                };
+                EnqueueWsTextJson(JsonUtility.ToJson(wsQuery, false));
+                return;
+            }
+
             var reqPayload = new HvrAiAssistantRequest
             {
                 query = query.Trim(),
-                visual_source = visualSource == HvrAiVisualSource.ActiveScreen
-                    ? "screen"
-                    : (visualSource == HvrAiVisualSource.PassthroughCamera ? "passthrough" : "none"),
+                visual_source = visStr,
                 image_jpeg_base64 = imageJpegBase64 ?? string.Empty,
                 tts_enabled = true,
                 app_context = appContext ?? new HvrAiAppContext()
@@ -402,6 +523,7 @@ namespace HvrGlass.Input
                         OnAiResponseReady?.Invoke(parsed);
 
                         // 2. 紧接着通过眼镜双扬声器播报自然语音 TTS，播报完毕后自动开启 7.5 秒真·多轮连续追问窗口
+                        _followUpWindowDuration = AiFollowUpDurationSeconds;
                         _followUpGraceTimer = AiFollowUpDurationSeconds;
                         if (ttsWavBytes != null && ttsWavBytes.Length > 100 && _speaker.PlayWavBytes(ttsWavBytes, out string _))
                         {
@@ -467,6 +589,21 @@ namespace HvrGlass.Input
             _lastTurnWasAiDialogue = false;
             _followUpGraceTimer = 0f; // 单步快捷控机完成后不长时间敞开麦克风，避免看片误收电影台词
             int ttsId = Interlocked.Increment(ref _activeTtsFeedbackId);
+
+            if (_isFullDuplexConnected)
+            {
+                int speechId = Interlocked.Increment(ref _activeStreamSpeechId);
+                LastAiReply = spokenText.Trim();
+                var msg = new HvrVoiceStreamTtsSpeakMessage
+                {
+                    type = "tts_speak",
+                    speech_id = speechId,
+                    text = spokenText.Trim()
+                };
+                EnqueueWsTextJson(JsonUtility.ToJson(msg, false));
+                return;
+            }
+
             string reqJson = JsonUtility.ToJson(new HvrTtsOnlyRequest { text = spokenText.Trim() }, false);
 
             ThreadPool.QueueUserWorkItem(_ =>
@@ -527,7 +664,7 @@ namespace HvrGlass.Input
         {
             if (_lastTurnWasAiDialogue)
             {
-                _followUpGraceTimer = AiFollowUpDurationSeconds;
+                _followUpGraceTimer = Mathf.Clamp(_followUpWindowDuration, 3.0f, AiFollowUpDurationSeconds);
             }
             if (State == HvrVoiceServiceState.Speaking)
             {
@@ -539,6 +676,160 @@ namespace HvrGlass.Input
         {
             _followUpGraceTimer = 0f;
             _lastTurnWasAiDialogue = false;
+            SyncFullDuplexStateIfChanged(force: false);
+        }
+
+        /// <summary>
+        /// 交互情商：当用户说“不用了 / 下去吧 / 退下 / 闭嘴”时，立即停播语音、取消进行中的云端推理、清空追问窗并通知守护进程静默休眠。
+        /// </summary>
+        public void DismissAssistantQuietly()
+        {
+            Interlocked.Increment(ref _activeAiRequestId);
+            Interlocked.Increment(ref _activeStreamSpeechId);
+            _pendingPostChimeListenDelay = -1f;
+            _followUpGraceTimer = 0f;
+            _lastTurnWasAiDialogue = false;
+            if (_speaker.IsPlaying)
+            {
+                _speaker.Stop();
+            }
+            if (_isFullDuplexConnected)
+            {
+                SendWsControl("dismiss");
+            }
+            SetState(HvrVoiceServiceState.Idle, string.Empty);
+        }
+
+        /// <summary>
+        /// 将本地 &lt;1ms 快捷控机操作同步写入守护进程多轮上下文记忆；
+        /// 调节参数类操作（亮度/音量/瞳距/距离/采样率/锐化/度数/字号）自动开启 5 秒免唤醒连续微调窗口，
+        /// 让用户紧接着直接说“再暗一点 / 再大一点 / 再来一点”即可顺滑衔接！
+        /// </summary>
+        public void RecordLocalActionContext(string summary, bool openFineTuneWindow = false)
+        {
+            if (openFineTuneWindow)
+            {
+                _followUpWindowDuration = FineTuneFollowUpDurationSeconds;
+                _followUpGraceTimer = FineTuneFollowUpDurationSeconds;
+                _lastTurnWasAiDialogue = true;
+                SyncFullDuplexStateIfChanged(force: true);
+            }
+
+            if (string.IsNullOrWhiteSpace(summary))
+            {
+                return;
+            }
+
+            string clean = summary.Trim();
+            if (_isFullDuplexConnected)
+            {
+                var msg = new HvrVoiceStreamRecordActionMessage
+                {
+                    type = "record_local_action",
+                    summary = clean
+                };
+                EnqueueWsTextJson(JsonUtility.ToJson(msg, false));
+                return;
+            }
+
+            string bodyJson = JsonUtility.ToJson(new HvrVoiceStreamRecordActionMessage { summary = clean }, false);
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                try
+                {
+                    byte[] body = Encoding.UTF8.GetBytes(bodyJson);
+                    var req = (HttpWebRequest)WebRequest.Create(DaemonBaseUrl + "/assistant/record_action");
+                    req.Method = "POST";
+                    req.ContentType = "application/json; charset=utf-8";
+                    req.Timeout = 3000;
+                    req.ContentLength = body.Length;
+                    using (Stream s = req.GetRequestStream()) s.Write(body, 0, body.Length);
+                    using (var resp = (HttpWebResponse)req.GetResponse()) { }
+                }
+                catch { }
+            });
+        }
+
+        /// <summary>
+        /// 动态向本地 RTX GPU Whisper 推送当前正在观看的片名/网页标题，提升人名、片名与场景词的即时识别准确率。
+        /// </summary>
+        public void UpdateDynamicAsrContext(string title, string keywords = "")
+        {
+            string cleanTitle = (title ?? string.Empty).Trim();
+            string cleanKw = (keywords ?? string.Empty).Trim();
+            string key = cleanTitle + "|" + cleanKw;
+            if (string.Equals(key, _lastSentAsrContextKey, StringComparison.Ordinal))
+            {
+                return;
+            }
+            _lastSentAsrContextKey = key;
+
+            var msg = new HvrVoiceStreamAsrContextMessage
+            {
+                type = "update_asr_context",
+                title = cleanTitle,
+                keywords = cleanKw
+            };
+            string json = JsonUtility.ToJson(msg, false);
+            if (_isFullDuplexConnected)
+            {
+                EnqueueWsTextJson(json);
+                return;
+            }
+
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                try
+                {
+                    byte[] body = Encoding.UTF8.GetBytes(json);
+                    var req = (HttpWebRequest)WebRequest.Create(DaemonBaseUrl + "/asr_context");
+                    req.Method = "POST";
+                    req.ContentType = "application/json; charset=utf-8";
+                    req.Timeout = 2500;
+                    req.ContentLength = body.Length;
+                    using (Stream s = req.GetRequestStream()) s.Write(body, 0, body.Length);
+                    using (var resp = (HttpWebResponse)req.GetResponse()) { }
+                }
+                catch { }
+            });
+        }
+
+        /// <summary>
+        /// 开关「看片实时 AI 同声翻译字幕」：由本地守护进程监听 CV10 扬声器回环音轨 -> RTX 4070S Whisper 自动语种识别 -> 极速翻译并实时回传字幕流。
+        /// </summary>
+        public void SetLiveSubtitlesEnabled(bool enabled, string targetLang = "zh")
+        {
+            _liveSubtitlesEnabled = enabled;
+            OnLiveSubtitlesStateChanged?.Invoke(enabled);
+
+            var msg = new HvrVoiceStreamLiveSubtitlesMessage
+            {
+                type = "set_live_subtitles",
+                enabled = enabled,
+                target_lang = string.IsNullOrWhiteSpace(targetLang) ? "zh" : targetLang
+            };
+            string json = JsonUtility.ToJson(msg, false);
+            if (_isFullDuplexConnected)
+            {
+                EnqueueWsTextJson(json);
+                return;
+            }
+
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                try
+                {
+                    byte[] body = Encoding.UTF8.GetBytes(json);
+                    var req = (HttpWebRequest)WebRequest.Create(DaemonBaseUrl + "/live_subtitles");
+                    req.Method = "POST";
+                    req.ContentType = "application/json; charset=utf-8";
+                    req.Timeout = 3000;
+                    req.ContentLength = body.Length;
+                    using (Stream s = req.GetRequestStream()) s.Write(body, 0, body.Length);
+                    using (var resp = (HttpWebResponse)req.GetResponse()) { }
+                }
+                catch { }
+            });
         }
 
         public void ClearAiConversationMemoryAsync()
@@ -945,6 +1236,432 @@ namespace HvrGlass.Input
         {
             State = nextState;
             OnStateChanged?.Invoke(nextState, statusText ?? string.Empty);
+            if (_isFullDuplexConnected)
+            {
+                SyncFullDuplexStateIfChanged(force: false);
+            }
+        }
+
+        private void HandleRawMicPcmChunk(byte[] pcmBytes, int byteCount)
+        {
+            if (!_isFullDuplexConnected || pcmBytes == null || byteCount <= 0)
+            {
+                return;
+            }
+            if (Interlocked.CompareExchange(ref _pendingAudioFrameCount, 0, 0) >= 24)
+            {
+                return; // 丢弃积压旧帧，保证实时低延迟绝不飘移
+            }
+            Interlocked.Increment(ref _pendingAudioFrameCount);
+            _wsSendQueue.Enqueue(new WsOutboundFrame { IsBinary = true, Data = pcmBytes });
+            _wsSendSignal.Release();
+        }
+
+        private void EnqueueWsTextJson(string json)
+        {
+            if (!_isFullDuplexConnected || string.IsNullOrEmpty(json))
+            {
+                return;
+            }
+            _wsSendQueue.Enqueue(new WsOutboundFrame { IsBinary = false, Data = Encoding.UTF8.GetBytes(json) });
+            _wsSendSignal.Release();
+        }
+
+        private void SendWsControl(string controlType)
+        {
+            EnqueueWsTextJson(JsonUtility.ToJson(new HvrVoiceStreamControlMessage { type = controlType }, false));
+        }
+
+        private void SyncFullDuplexStateIfChanged(bool force)
+        {
+            if (!_isFullDuplexConnected) return;
+
+            string stateStr;
+            if (_speaker.IsPlaying || State == HvrVoiceServiceState.Speaking) stateStr = "speaking";
+            else if (State == HvrVoiceServiceState.Listening) stateStr = "listening";
+            else if (State == HvrVoiceServiceState.Transcribing) stateStr = "transcribing";
+            else if (State == HvrVoiceServiceState.Thinking) stateStr = "thinking";
+            else stateStr = "idle";
+
+            var msg = new HvrVoiceStreamStateMessage
+            {
+                type = "state",
+                state = stateStr,
+                always_on_wake = _alwaysOnWakeEnabled,
+                in_followup = _followUpGraceTimer > 0f && _lastTurnWasAiDialogue,
+                barge_in_enabled = _voiceBargeInEnabled
+            };
+            string json = JsonUtility.ToJson(msg, false);
+            if (!force && string.Equals(json, _lastSentWsStateJson, StringComparison.Ordinal))
+            {
+                return;
+            }
+            _lastSentWsStateJson = json;
+            EnqueueWsTextJson(json);
+        }
+
+        private void StartFullDuplexWebSocketLoop()
+        {
+            StopFullDuplexWebSocketLoop();
+            _wsCts = new CancellationTokenSource();
+            CancellationToken ct = _wsCts.Token;
+            Task.Run(() => RunFullDuplexWebSocketLoopAsync(ct), ct);
+        }
+
+        private void StopFullDuplexWebSocketLoop()
+        {
+            _isFullDuplexConnected = false;
+            try
+            {
+                _wsCts?.Cancel();
+                _wsCts?.Dispose();
+            }
+            catch { }
+            _wsCts = null;
+        }
+
+        private async Task RunFullDuplexWebSocketLoopAsync(CancellationToken ct)
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                ClientWebSocket ws = null;
+                try
+                {
+                    ws = new ClientWebSocket();
+                    ws.Options.KeepAliveInterval = TimeSpan.FromSeconds(15);
+                    using (var connectCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
+                    {
+                        connectCts.CancelAfter(3500);
+                        await ws.ConnectAsync(new Uri(DaemonWsUrl), connectCts.Token).ConfigureAwait(false);
+                    }
+
+                    // Drain stale outbound queue on fresh connection
+                    while (_wsSendQueue.TryDequeue(out _)) { }
+                    Interlocked.Exchange(ref _pendingAudioFrameCount, 0);
+                    _lastSentWsStateJson = string.Empty;
+                    _isFullDuplexConnected = true;
+
+                    EnqueueMainThread(() =>
+                    {
+                        if (_alwaysOnWakeEnabled && !_recorder.IsHardwareStreamOpen)
+                        {
+                            _recorder.EnsureStreamingOpen(out string _);
+                        }
+                        SyncFullDuplexStateIfChanged(force: true);
+                        if (_liveSubtitlesEnabled)
+                        {
+                            SetLiveSubtitlesEnabled(true);
+                        }
+                    });
+
+                    using (var sessionCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
+                    {
+                        Task sendTask = WsSendLoopAsync(ws, sessionCts.Token);
+                        Task recvTask = WsReceiveLoopAsync(ws, sessionCts.Token);
+                        await Task.WhenAny(sendTask, recvTask).ConfigureAwait(false);
+                        sessionCts.Cancel();
+                        try { await Task.WhenAll(sendTask, recvTask).ConfigureAwait(false); } catch { }
+                    }
+                }
+                catch
+                {
+                    // Auto-retry quietly while daemon warms up or restarts
+                }
+                finally
+                {
+                    _isFullDuplexConnected = false;
+                    try { ws?.Dispose(); } catch { }
+                }
+
+                if (!ct.IsCancellationRequested)
+                {
+                    try { await Task.Delay(1800, ct).ConfigureAwait(false); } catch { break; }
+                }
+            }
+        }
+
+        private async Task WsSendLoopAsync(ClientWebSocket ws, CancellationToken ct)
+        {
+            while (!ct.IsCancellationRequested && ws.State == WebSocketState.Open)
+            {
+                await _wsSendSignal.WaitAsync(ct).ConfigureAwait(false);
+                while (_wsSendQueue.TryDequeue(out WsOutboundFrame frame))
+                {
+                    if (frame.IsBinary)
+                    {
+                        Interlocked.Decrement(ref _pendingAudioFrameCount);
+                    }
+                    if (frame.Data == null || frame.Data.Length == 0) continue;
+                    if (ws.State != WebSocketState.Open) return;
+
+                    await ws.SendAsync(
+                        new ArraySegment<byte>(frame.Data),
+                        frame.IsBinary ? WebSocketMessageType.Binary : WebSocketMessageType.Text,
+                        endOfMessage: true,
+                        cancellationToken: ct).ConfigureAwait(false);
+                }
+            }
+        }
+
+        private async Task WsReceiveLoopAsync(ClientWebSocket ws, CancellationToken ct)
+        {
+            byte[] recvBuf = new byte[65536];
+            using (var ms = new MemoryStream(65536))
+            {
+                while (!ct.IsCancellationRequested && ws.State == WebSocketState.Open)
+                {
+                    ms.SetLength(0);
+                    WebSocketReceiveResult result;
+                    do
+                    {
+                        result = await ws.ReceiveAsync(new ArraySegment<byte>(recvBuf), ct).ConfigureAwait(false);
+                        if (result.MessageType == WebSocketMessageType.Close)
+                        {
+                            return;
+                        }
+                        if (result.Count > 0)
+                        {
+                            ms.Write(recvBuf, 0, result.Count);
+                        }
+                    }
+                    while (!result.EndOfMessage);
+
+                    int totalLen = (int)ms.Length;
+                    if (totalLen <= 0) continue;
+
+                    if (result.MessageType == WebSocketMessageType.Binary)
+                    {
+                        byte[] binFrame = ms.ToArray();
+                        EnqueueMainThread(() => HandleBinaryPcm2FrameOnMainThread(binFrame, binFrame.Length));
+                    }
+                    else if (result.MessageType == WebSocketMessageType.Text)
+                    {
+                        string json = Encoding.UTF8.GetString(ms.GetBuffer(), 0, totalLen);
+                        HvrVoiceStreamEvent ev = null;
+                        try { ev = JsonUtility.FromJson<HvrVoiceStreamEvent>(json); } catch { }
+                        if (ev != null && !string.IsNullOrEmpty(ev.type))
+                        {
+                            EnqueueMainThread(() => HandleStreamEventOnMainThread(ev));
+                        }
+                    }
+                }
+            }
+        }
+
+        private void HandleBinaryPcm2FrameOnMainThread(byte[] frame, int length)
+        {
+            if (!HvrVoiceStreamProtocol.TryParsePcm2BinaryFrame(
+                    frame, length, out int speechId, out int sampleRate, out int pcmOffset, out int pcmCount))
+            {
+                return;
+            }
+
+            if (speechId != _activeStreamSpeechId)
+            {
+                return; // 已被用户插话打断或发起新对话，静默丢弃旧语音帧
+            }
+
+            if (!_speaker.IsStreamingSession)
+            {
+                _speaker.BeginStreaming(sampleRate, out string _);
+            }
+
+            if (_speaker.EnqueueStreamingPcm16(frame, pcmOffset, pcmCount, out string _))
+            {
+                if (State != HvrVoiceServiceState.Speaking)
+                {
+                    SetState(HvrVoiceServiceState.Speaking, LastAiReply);
+                }
+            }
+        }
+
+        private void HandleStreamEventOnMainThread(HvrVoiceStreamEvent ev)
+        {
+            switch (ev.type)
+            {
+                case "ready":
+                    _isDaemonReady = true;
+                    if (!string.IsNullOrEmpty(ev.device))
+                    {
+                        _daemonDeviceLabel = ev.device.IndexOf("cuda", StringComparison.OrdinalIgnoreCase) >= 0
+                            ? "RTX 4070S"
+                            : ev.device.ToUpperInvariant();
+                    }
+                    SyncFullDuplexStateIfChanged(force: true);
+                    break;
+
+                case "barge_in":
+                    Interlocked.Increment(ref _activeAiRequestId);
+                    Interlocked.Increment(ref _activeStreamSpeechId);
+                    _pendingPostChimeListenDelay = -1f;
+                    if (_speaker.IsPlaying)
+                    {
+                        _speaker.Stop();
+                    }
+                    SetState(HvrVoiceServiceState.Listening, "已插话打断 · 正在聆听…");
+                    OnBargeInTriggered?.Invoke(ev.reason ?? "voice_vad");
+                    break;
+
+                case "wake_detected":
+                    if (State == HvrVoiceServiceState.Speaking || _speaker.IsPlaying || State == HvrVoiceServiceState.Thinking)
+                    {
+                        Interlocked.Increment(ref _activeAiRequestId);
+                        Interlocked.Increment(ref _activeStreamSpeechId);
+                        _pendingPostChimeListenDelay = -1f;
+                        if (_speaker.IsPlaying) _speaker.Stop();
+                        SetState(HvrVoiceServiceState.Listening, "已唤醒打断 · 正在聆听…");
+                        OnBargeInTriggered?.Invoke("kws");
+                    }
+                    else
+                    {
+                        if (!ev.mid_utterance && _cachedTwoToneWakeChimeWav != null)
+                        {
+                            _speaker.PlayWavBytes(_cachedTwoToneWakeChimeWav, out string _);
+                        }
+                        SetState(HvrVoiceServiceState.Listening, ev.mid_utterance ? "小艺正在听…" : "已唤醒 · 请说出指令或问题…");
+                    }
+                    break;
+
+                case "speech_start":
+                    if (State == HvrVoiceServiceState.Idle && ev.mode == "followup")
+                    {
+                        SetState(HvrVoiceServiceState.Listening, "连续追问聆听中…");
+                    }
+                    break;
+
+                case "transcribing":
+                    if (State == HvrVoiceServiceState.Listening || State == HvrVoiceServiceState.Idle)
+                    {
+                        SetState(HvrVoiceServiceState.Transcribing, "识别中…");
+                    }
+                    break;
+
+                case "listen_idle":
+                    if (State == HvrVoiceServiceState.Listening || State == HvrVoiceServiceState.Transcribing)
+                    {
+                        SetState(HvrVoiceServiceState.Idle, string.Empty);
+                    }
+                    break;
+
+                case "transcript":
+                    {
+                        string text = (ev.text ?? string.Empty).Trim();
+                        LastTranscript = text;
+                        if (State == HvrVoiceServiceState.Listening || State == HvrVoiceServiceState.Transcribing)
+                        {
+                            SetState(HvrVoiceServiceState.Idle, text);
+                        }
+                        if (!string.IsNullOrEmpty(text))
+                        {
+                            if (_cachedOneShotAckChimeWav != null && !_speaker.IsPlaying && ev.source != "barge_in")
+                            {
+                                _speaker.PlayWavBytes(_cachedOneShotAckChimeWav, out string _);
+                            }
+                            OnTranscriptReady?.Invoke(text, ev.latency_ms);
+                        }
+                        break;
+                    }
+
+                case "ai_actions":
+                    {
+                        if (ev.request_id != _activeAiRequestId)
+                        {
+                            return; // 已被用户插话取消
+                        }
+                        var resp = new HvrAiAssistantResponse
+                        {
+                            ok = ev.ok,
+                            needs_api_key = ev.needs_api_key,
+                            reply_text = ev.reply_text ?? string.Empty,
+                            provider = ev.provider ?? string.Empty,
+                            model = ev.model ?? string.Empty,
+                            used_vision = ev.used_vision,
+                            vision_source = ev.vision_source ?? "none",
+                            latency_ms = ev.latency_ms,
+                            audio_ducking_ratio = ev.audio_ducking_ratio > 0.02f ? ev.audio_ducking_ratio : 0.22f,
+                            error = ev.error ?? string.Empty,
+                            actions = ev.actions
+                        };
+
+                        if (!resp.ok)
+                        {
+                            string fail = !string.IsNullOrEmpty(resp.error)
+                                ? $"AI 助手请求失败：{resp.error}"
+                                : "AI 助手服务未响应";
+                            SetState(HvrVoiceServiceState.Idle, fail);
+                            OnVoiceNotice?.Invoke(fail);
+                            return;
+                        }
+
+                        _isAiConfigured = !resp.needs_api_key;
+                        if (!string.IsNullOrEmpty(resp.provider)) _aiProviderLabel = resp.provider;
+                        if (!string.IsNullOrEmpty(resp.model)) _aiModelLabel = resp.model;
+                        if (resp.audio_ducking_ratio > 0.02f && resp.audio_ducking_ratio <= 1.0f)
+                        {
+                            _duckTargetRatio = resp.audio_ducking_ratio;
+                        }
+
+                        LastAiReply = resp.reply_text;
+                        _lastTurnWasAiDialogue = true;
+                        _followUpWindowDuration = AiFollowUpDurationSeconds;
+                        _followUpGraceTimer = AiFollowUpDurationSeconds;
+                        OnAiResponseReady?.Invoke(resp);
+                        break;
+                    }
+
+                case "live_subtitle":
+                    if (_liveSubtitlesEnabled)
+                    {
+                        var subEv = new HvrLiveSubtitleEvent
+                        {
+                            original = ev.original ?? string.Empty,
+                            translated = ev.translated ?? string.Empty,
+                            lang = ev.lang ?? string.Empty
+                        };
+                        if (!string.IsNullOrWhiteSpace(subEv.translated) || !string.IsNullOrWhiteSpace(subEv.original))
+                        {
+                            OnLiveSubtitleReceived?.Invoke(subEv);
+                        }
+                    }
+                    break;
+
+                case "live_subtitles_state":
+                    if (_liveSubtitlesEnabled != ev.live_subtitles_enabled)
+                    {
+                        _liveSubtitlesEnabled = ev.live_subtitles_enabled;
+                        OnLiveSubtitlesStateChanged?.Invoke(_liveSubtitlesEnabled);
+                    }
+                    break;
+
+                case "tts_start":
+                    if (ev.speech_id == _activeStreamSpeechId)
+                    {
+                        _speaker.BeginStreaming(ev.sample_rate > 0 ? ev.sample_rate : 24000, out string _);
+                        SetState(HvrVoiceServiceState.Speaking, LastAiReply);
+                    }
+                    break;
+
+                case "tts_end":
+                    if (ev.speech_id == _activeStreamSpeechId)
+                    {
+                        if (_speaker.IsStreamingSession)
+                        {
+                            _speaker.EndStreamingInput();
+                        }
+                        else if (State == HvrVoiceServiceState.Speaking || State == HvrVoiceServiceState.Thinking)
+                        {
+                            SetState(HvrVoiceServiceState.Idle, LastAiReply);
+                        }
+                    }
+                    break;
+
+                case "notice":
+                    if (!string.IsNullOrEmpty(ev.message))
+                    {
+                        OnVoiceNotice?.Invoke(ev.message);
+                    }
+                    break;
+            }
         }
 
         private void EnqueueMainThread(Action action)

@@ -60,6 +60,13 @@ namespace HvrGlass.Input
         public bool laser_mouse_enabled;
         public bool diagnostics_visible;
         public int recent_video_count;
+        public string recent_video_titles = string.Empty;
+        public float compositor_fps;
+        public bool vio_tracking_active;
+        public string tracking_mode = string.Empty;
+        public string video_resolution = string.Empty;
+        public bool live_subtitles_enabled;
+        public string last_system_notice = string.Empty;
     }
 
     [Serializable]
@@ -124,6 +131,11 @@ namespace HvrGlass.Input
         public int volume_pct = -1;
         public int scroll_steps = 0;
         public int recent_index = 0;
+        public int index = 0;
+        public string key = string.Empty;
+        public string value = string.Empty;
+        public string target_lang = string.Empty;
+        public bool pinned;
     }
 
     [Serializable]
@@ -159,5 +171,156 @@ namespace HvrGlass.Input
         public float tts_ms;
         public string tts_wav_base64 = string.Empty;
         public string error = string.Empty;
+    }
+
+    [Serializable]
+    public sealed class HvrVoiceStreamQueryMessage
+    {
+        public string type = "assistant_query";
+        public int request_id;
+        public int speech_id;
+        public string query = string.Empty;
+        public string visual_source = "none";
+        public string image_jpeg_base64 = string.Empty;
+        public bool tts_enabled = true;
+        public HvrAiAppContext app_context = new HvrAiAppContext();
+    }
+
+    [Serializable]
+    public sealed class HvrVoiceStreamTtsSpeakMessage
+    {
+        public string type = "tts_speak";
+        public int speech_id;
+        public string text = string.Empty;
+    }
+
+    [Serializable]
+    public sealed class HvrVoiceStreamStateMessage
+    {
+        public string type = "state";
+        public string state = "idle";
+        public bool always_on_wake = true;
+        public bool in_followup;
+        public bool barge_in_enabled = true;
+    }
+
+    [Serializable]
+    public sealed class HvrVoiceStreamControlMessage
+    {
+        public string type = string.Empty;
+    }
+
+    [Serializable]
+    public sealed class HvrVoiceStreamRecordActionMessage
+    {
+        public string type = "record_local_action";
+        public string summary = string.Empty;
+    }
+
+    [Serializable]
+    public sealed class HvrVoiceStreamAsrContextMessage
+    {
+        public string type = "update_asr_context";
+        public string title = string.Empty;
+        public string keywords = string.Empty;
+    }
+
+    [Serializable]
+    public sealed class HvrVoiceStreamLiveSubtitlesMessage
+    {
+        public string type = "set_live_subtitles";
+        public bool enabled;
+        public string target_lang = "zh";
+    }
+
+    [Serializable]
+    public sealed class HvrLiveSubtitleEvent
+    {
+        public string original = string.Empty;
+        public string translated = string.Empty;
+        public string lang = string.Empty;
+    }
+
+    [Serializable]
+    public sealed class HvrVoiceStreamEvent
+    {
+        public string type = string.Empty;
+        public string keyword = string.Empty;
+        public bool mid_utterance;
+        public string mode = string.Empty;
+        public string reason = string.Empty;
+        public string text = string.Empty;
+        public string source = string.Empty;
+        public string model = string.Empty;
+        public string device = string.Empty;
+        public string asr_backend = string.Empty;
+        public string asr_model = string.Empty;
+        public bool kws_ready;
+        public bool vad_ready;
+        public string aec_mode = string.Empty;
+        public float latency_ms;
+        public int request_id;
+        public int speech_id;
+        public int sample_rate = 24000;
+        public string message = string.Empty;
+
+        // Live translation subtitle fields when type == "live_subtitle"
+        public string original = string.Empty;
+        public string translated = string.Empty;
+        public string lang = string.Empty;
+        public bool live_subtitles_enabled;
+
+        // Embedded AI response fields when type == "ai_actions"
+        public bool ok;
+        public bool needs_api_key;
+        public string reply_text = string.Empty;
+        public string provider = string.Empty;
+        public bool used_vision;
+        public string vision_source = "none";
+        public float audio_ducking_ratio = 0.22f;
+        public string error = string.Empty;
+        public HvrAiAgentAction[] actions;
+    }
+
+    public static class HvrVoiceStreamProtocol
+    {
+        public const int Pcm2HeaderBytes = 12;
+
+        /// <summary>
+        /// 解析全双工守护进程下发的二进制流式音频帧：[4B "PCM2"][4B int32 speech_id][4B int32 sample_rate][PCM16LE payload]。
+        /// </summary>
+        public static bool TryParsePcm2BinaryFrame(
+            byte[] frame,
+            int length,
+            out int speechId,
+            out int sampleRate,
+            out int pcmOffset,
+            out int pcmCount)
+        {
+            speechId = 0;
+            sampleRate = 24000;
+            pcmOffset = Pcm2HeaderBytes;
+            pcmCount = 0;
+
+            if (frame == null || length <= Pcm2HeaderBytes || length > frame.Length)
+            {
+                return false;
+            }
+
+            if (frame[0] != (byte)'P' || frame[1] != (byte)'C' || frame[2] != (byte)'M' || frame[3] != (byte)'2')
+            {
+                return false;
+            }
+
+            speechId = BitConverter.ToInt32(frame, 4);
+            sampleRate = BitConverter.ToInt32(frame, 8);
+            if (sampleRate < 8000 || sampleRate > 96000)
+            {
+                sampleRate = 24000;
+            }
+
+            pcmCount = ((length - Pcm2HeaderBytes) / 2) * 2;
+            return pcmCount >= 2;
+        }
     }
 }

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Text;
 using UnityEngine;
@@ -89,6 +90,14 @@ namespace HvrGlass.Input
         private static extern uint waveOutClose(IntPtr hwo);
 #endif
 
+        private sealed class QueuedStreamBuffer
+        {
+            public IntPtr HeaderPtr;
+            public GCHandle PcmPin;
+            public short[] MonoSamples;
+            public float DurationSeconds;
+        }
+
         private IntPtr _hWaveOut = IntPtr.Zero;
         private IntPtr _headerPtr = IntPtr.Zero;
         private GCHandle _pcmPin;
@@ -97,7 +106,14 @@ namespace HvrGlass.Input
         private float _durationSeconds;
         private float _elapsedSeconds;
 
+        private readonly Queue<QueuedStreamBuffer> _streamQueue = new Queue<QueuedStreamBuffer>();
+        private bool _isStreamingSession;
+        private bool _streamInputEnded;
+        private float _currentStreamChunkElapsed;
+
         public bool IsPlaying { get; private set; }
+        public bool IsStreamingSession => _isStreamingSession;
+        public int QueuedStreamBufferCount => _streamQueue.Count;
         public bool IsGlassesHardwareSpeaker { get; private set; }
         public string ActiveSpeakerName { get; private set; } = "系统默认扬声器";
         public float CurrentLevel01 { get; private set; }
@@ -273,17 +289,138 @@ namespace HvrGlass.Input
             return frameCount > 0;
         }
 
-        public bool PlayWavBytes(byte[] wavBytes, out string errorMessage)
+        /// <summary>
+        /// 将 16-bit 小端单声道 PCM 字节切片解码为 short[]，供 90Hz HUD 实时声纹包络与单元测试复用。
+        /// </summary>
+        public static short[] DecodeMonoPcm16Samples(byte[] pcmBytes, int offset, int count)
+        {
+            if (pcmBytes == null || offset < 0 || count < 2 || offset + count > pcmBytes.Length)
+            {
+                return Array.Empty<short>();
+            }
+            int sampleCount = count / 2;
+            var samples = new short[sampleCount];
+            for (int i = 0; i < sampleCount; i++)
+            {
+                int b = offset + i * 2;
+                samples[i] = (short)(pcmBytes[b] | (pcmBytes[b + 1] << 8));
+            }
+            return samples;
+        }
+
+        /// <summary>
+        /// 开启低延迟流式语音播放会话（打开眼镜双扬声器一次，后续每个分句通过 EnqueueStreamingPcm16 无缝衔接零爆音播报）。
+        /// </summary>
+        public bool BeginStreaming(int sampleRate, out string errorMessage)
         {
             errorMessage = null;
             StopInternal(false);
 
-            if (!TryParsePcm16Wav(wavBytes, out byte[] pcmBytes, out short[] mono, out ushort channels, out int rate))
+            int safeRate = Math.Max(8000, sampleRate > 0 ? sampleRate : 24000);
+#if UNITY_STANDALONE_WIN || UNITY_EDITOR_WIN
+            if (!OpenWaveOutHandle(1, safeRate, out errorMessage))
             {
-                errorMessage = "TTS WAV 音频格式解析失败";
                 return false;
             }
 
+            _sampleRate = safeRate;
+            _isStreamingSession = true;
+            _streamInputEnded = false;
+            _currentStreamChunkElapsed = 0f;
+            CurrentLevel01 = 0.12f;
+            IsPlaying = true;
+            return true;
+#else
+            errorMessage = "当前平台不支持 WinMM 眼镜扬声器流式直出";
+            return false;
+#endif
+        }
+
+        /// <summary>
+        /// 向已打开的流式会话压入一段 16-bit 单声道 PCM 语音块（WinMM 驱动内部多缓冲无间隙排队播放）。
+        /// </summary>
+        public bool EnqueueStreamingPcm16(byte[] pcmBytes, int offset, int count, out string errorMessage)
+        {
+            errorMessage = null;
+            if (pcmBytes == null || offset < 0 || count < 2 || offset + count > pcmBytes.Length)
+            {
+                errorMessage = "空或非法的流式 PCM 音频块";
+                return false;
+            }
+
+            int alignedCount = (count / 2) * 2;
+            if (alignedCount <= 0)
+            {
+                errorMessage = "音频块长度不足 2 字节";
+                return false;
+            }
+
+#if UNITY_STANDALONE_WIN || UNITY_EDITOR_WIN
+            if (!_isStreamingSession || _hWaveOut == IntPtr.Zero)
+            {
+                if (!BeginStreaming(_sampleRate > 0 ? _sampleRate : 24000, out errorMessage))
+                {
+                    return false;
+                }
+            }
+
+            byte[] owned = new byte[alignedCount];
+            Buffer.BlockCopy(pcmBytes, offset, owned, 0, alignedCount);
+            short[] mono = DecodeMonoPcm16Samples(owned, 0, alignedCount);
+
+            GCHandle pin = GCHandle.Alloc(owned, GCHandleType.Pinned);
+            uint hdrSize = (uint)Marshal.SizeOf(typeof(WAVEHDR));
+            IntPtr hdrPtr = Marshal.AllocHGlobal((int)hdrSize);
+
+            var hdr = new WAVEHDR
+            {
+                lpData = pin.AddrOfPinnedObject(),
+                dwBufferLength = (uint)alignedCount,
+                dwFlags = 0
+            };
+            Marshal.StructureToPtr(hdr, hdrPtr, false);
+
+            if (waveOutPrepareHeader(_hWaveOut, hdrPtr, hdrSize) != 0 ||
+                waveOutWrite(_hWaveOut, hdrPtr, hdrSize) != 0)
+            {
+                try { waveOutUnprepareHeader(_hWaveOut, hdrPtr, hdrSize); } catch { }
+                Marshal.FreeHGlobal(hdrPtr);
+                pin.Free();
+                errorMessage = "提交流式语音块到眼镜扬声器失败";
+                return false;
+            }
+
+            _streamQueue.Enqueue(new QueuedStreamBuffer
+            {
+                HeaderPtr = hdrPtr,
+                PcmPin = pin,
+                MonoSamples = mono,
+                DurationSeconds = mono.Length / (float)Math.Max(8000, _sampleRate)
+            });
+            IsPlaying = true;
+            return true;
+#else
+            errorMessage = "当前平台不支持 WinMM 流式直出";
+            return false;
+#endif
+        }
+
+        /// <summary>
+        /// 通知流式会话不再有新分句进入，等队列内所有已提交语音播完后自动触发 OnPlaybackFinished。
+        /// </summary>
+        public void EndStreamingInput()
+        {
+            if (!_isStreamingSession) return;
+            _streamInputEnded = true;
+            if (_streamQueue.Count == 0)
+            {
+                StopInternal(true);
+            }
+        }
+
+        private bool OpenWaveOutHandle(ushort channels, int rate, out string errorMessage)
+        {
+            errorMessage = null;
 #if UNITY_STANDALONE_WIN || UNITY_EDITOR_WIN
             uint devId = DiscoverBestSpeakerDevice(out string speakerLabel, out bool isGlasses);
             ActiveSpeakerName = speakerLabel;
@@ -315,6 +452,29 @@ namespace HvrGlass.Input
                     errorMessage = "无法打开眼镜扬声器或系统音频输出设备";
                     return false;
                 }
+            }
+            return true;
+#else
+            errorMessage = "当前平台不支持 WinMM 眼镜扬声器直出";
+            return false;
+#endif
+        }
+
+        public bool PlayWavBytes(byte[] wavBytes, out string errorMessage)
+        {
+            errorMessage = null;
+            StopInternal(false);
+
+            if (!TryParsePcm16Wav(wavBytes, out byte[] pcmBytes, out short[] mono, out ushort channels, out int rate))
+            {
+                errorMessage = "TTS WAV 音频格式解析失败";
+                return false;
+            }
+
+#if UNITY_STANDALONE_WIN || UNITY_EDITOR_WIN
+            if (!OpenWaveOutHandle(channels, rate, out errorMessage))
+            {
+                return false;
             }
 
             _pcmPin = GCHandle.Alloc(pcmBytes, GCHandleType.Pinned);
@@ -355,6 +515,49 @@ namespace HvrGlass.Input
             if (!IsPlaying) return;
 
 #if UNITY_STANDALONE_WIN || UNITY_EDITOR_WIN
+            if (_isStreamingSession)
+            {
+                if (_hWaveOut == IntPtr.Zero)
+                {
+                    StopInternal(true);
+                    return;
+                }
+
+                uint hdrSize = (uint)Marshal.SizeOf(typeof(WAVEHDR));
+                while (_streamQueue.Count > 0)
+                {
+                    QueuedStreamBuffer head = _streamQueue.Peek();
+                    WAVEHDR shdr = (WAVEHDR)Marshal.PtrToStructure(head.HeaderPtr, typeof(WAVEHDR));
+                    bool done = (shdr.dwFlags & WHDR_DONE) != 0 || _currentStreamChunkElapsed > head.DurationSeconds + 1.5f;
+                    if (!done)
+                    {
+                        break;
+                    }
+
+                    _streamQueue.Dequeue();
+                    try { waveOutUnprepareHeader(_hWaveOut, head.HeaderPtr, hdrSize); } catch { }
+                    Marshal.FreeHGlobal(head.HeaderPtr);
+                    if (head.PcmPin.IsAllocated) head.PcmPin.Free();
+                    _currentStreamChunkElapsed = 0f;
+                }
+
+                if (_streamQueue.Count > 0)
+                {
+                    _currentStreamChunkElapsed += unscaledDt;
+                    QueuedStreamBuffer active = _streamQueue.Peek();
+                    UpdateEnvelopeFromSamples(active.MonoSamples, _currentStreamChunkElapsed);
+                }
+                else
+                {
+                    CurrentLevel01 = Mathf.Lerp(CurrentLevel01, 0f, 0.35f);
+                    if (_streamInputEnded)
+                    {
+                        StopInternal(true);
+                    }
+                }
+                return;
+            }
+
             if (_hWaveOut == IntPtr.Zero || _headerPtr == IntPtr.Zero)
             {
                 StopInternal(true);
@@ -369,24 +572,25 @@ namespace HvrGlass.Input
                 return;
             }
 
-            // 实时计算当前朗读音节的声纹能量包络（驱动甜区 HUD 90Hz 律动条）
-            if (_monoEnvelopeSamples != null && _monoEnvelopeSamples.Length > 0)
-            {
-                int centerIdx = Mathf.Clamp(Mathf.RoundToInt(_elapsedSeconds * _sampleRate), 0, _monoEnvelopeSamples.Length - 1);
-                int window = Math.Min(600, _monoEnvelopeSamples.Length - centerIdx);
-                if (window > 0)
-                {
-                    double sumSq = 0.0;
-                    for (int i = 0; i < window; i++)
-                    {
-                        double v = _monoEnvelopeSamples[centerIdx + i] / 32768.0;
-                        sumSq += v * v;
-                    }
-                    float rms = Mathf.Sqrt((float)(sumSq / window));
-                    CurrentLevel01 = Mathf.Lerp(CurrentLevel01, Mathf.Clamp01(rms * 6.5f), 0.38f);
-                }
-            }
+            UpdateEnvelopeFromSamples(_monoEnvelopeSamples, _elapsedSeconds);
 #endif
+        }
+
+        private void UpdateEnvelopeFromSamples(short[] samples, float elapsedSec)
+        {
+            if (samples == null || samples.Length == 0) return;
+            int centerIdx = Mathf.Clamp(Mathf.RoundToInt(elapsedSec * _sampleRate), 0, samples.Length - 1);
+            int window = Math.Min(600, samples.Length - centerIdx);
+            if (window <= 0) return;
+
+            double sumSq = 0.0;
+            for (int i = 0; i < window; i++)
+            {
+                double v = samples[centerIdx + i] / 32768.0;
+                sumSq += v * v;
+            }
+            float rms = Mathf.Sqrt((float)(sumSq / window));
+            CurrentLevel01 = Mathf.Lerp(CurrentLevel01, Mathf.Clamp01(rms * 6.5f), 0.38f);
         }
 
         public void Stop()
@@ -403,6 +607,9 @@ namespace HvrGlass.Input
         {
             bool wasPlaying = IsPlaying;
             IsPlaying = false;
+            _isStreamingSession = false;
+            _streamInputEnded = false;
+            _currentStreamChunkElapsed = 0f;
             CurrentLevel01 = 0f;
             _monoEnvelopeSamples = null;
 
@@ -410,15 +617,32 @@ namespace HvrGlass.Input
             if (_hWaveOut != IntPtr.Zero)
             {
                 try { waveOutReset(_hWaveOut); } catch { }
+                uint hdrSize = (uint)Marshal.SizeOf(typeof(WAVEHDR));
                 if (_headerPtr != IntPtr.Zero)
                 {
-                    uint hdrSize = (uint)Marshal.SizeOf(typeof(WAVEHDR));
                     try { waveOutUnprepareHeader(_hWaveOut, _headerPtr, hdrSize); } catch { }
+                }
+                while (_streamQueue.Count > 0)
+                {
+                    QueuedStreamBuffer buf = _streamQueue.Dequeue();
+                    if (buf.HeaderPtr != IntPtr.Zero)
+                    {
+                        try { waveOutUnprepareHeader(_hWaveOut, buf.HeaderPtr, hdrSize); } catch { }
+                        Marshal.FreeHGlobal(buf.HeaderPtr);
+                    }
+                    if (buf.PcmPin.IsAllocated) buf.PcmPin.Free();
                 }
                 try { waveOutClose(_hWaveOut); } catch { }
                 _hWaveOut = IntPtr.Zero;
             }
 #endif
+            while (_streamQueue.Count > 0)
+            {
+                QueuedStreamBuffer buf = _streamQueue.Dequeue();
+                if (buf.HeaderPtr != IntPtr.Zero) Marshal.FreeHGlobal(buf.HeaderPtr);
+                if (buf.PcmPin.IsAllocated) buf.PcmPin.Free();
+            }
+
             if (_headerPtr != IntPtr.Zero)
             {
                 Marshal.FreeHGlobal(_headerPtr);

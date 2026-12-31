@@ -91,12 +91,9 @@ import av  # noqa: E402
 import collections  # noqa: E402
 import numpy as np  # noqa: E402
 
-try:
-    from funasr import AutoModel as FunAsrAutoModel  # noqa: E402
-    HAS_FUNASR = True
-except Exception:
-    FunAsrAutoModel = None  # type: ignore
-    HAS_FUNASR = False
+# Lazy-load FunASR only if SenseVoice fallback is actually needed (saves ~35s cold import time!)
+FunAsrAutoModel = None
+HAS_FUNASR = False
 
 try:
     from faster_whisper import WhisperModel  # noqa: E402
@@ -125,12 +122,38 @@ try:
 except Exception:
     SSL_CAFILE = None
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+try:
+    from hvr_full_duplex_engine import (  # noqa: E402
+        FunAsrNanoOnnxWrapper,
+        FullDuplexWsServer,
+        IncrementalJsonReplySentenceSplitter,
+        KwsVadPipeline,
+        LiveSubtitleTranslator,
+        LocalKokoroTtsWrapper,
+        VR_HOTWORDS_LIST,
+        resolve_hvr_model_paths,
+    )
+    HAS_FULL_DUPLEX_ENGINE = True
+except Exception as _fd_err:
+    sys.stderr.write(f"[HVR-FD] Full-duplex engine import warning: {_fd_err}\n")
+    FunAsrNanoOnnxWrapper = None  # type: ignore
+    FullDuplexWsServer = None  # type: ignore
+    IncrementalJsonReplySentenceSplitter = None  # type: ignore
+    KwsVadPipeline = None  # type: ignore
+    LiveSubtitleTranslator = None  # type: ignore
+    LocalKokoroTtsWrapper = None  # type: ignore
+    VR_HOTWORDS_LIST = []
+    resolve_hvr_model_paths = None  # type: ignore
+    HAS_FULL_DUPLEX_ENGINE = False
+
 
 WORKSPACE_ROOT = Path(__file__).resolve().parent.parent
 AI_CONFIG_PATH = WORKSPACE_ROOT / "config" / "hvr_ai_assistant.json"
+USER_PROFILE_PATH = WORKSPACE_ROOT / "config" / "hvr_user_profile.json"
 PASSTHROUGH_PGM_PATH = WORKSPACE_ROOT / "native" / "hvr-openxr-runtime" / "build" / "hvr_passthrough_latest.pgm"
 
-DOMAIN_INITIAL_PROMPT = "以下是普通话语音控制与对话，请输出准确简体中文："
+DOMAIN_INITIAL_PROMPT = "以下是简体中文语音控制，常用词：小艺、重影、瞳距、汇聚角、超采样率、自动对焦、近物、躺看模式、实景透视。"
 
 ASR_HOTWORDS = (
     "小艺 你好小艺 小艺小艺 眼镜助手 B站 哔哩哔哩 YouTube VR180 EAC "
@@ -150,6 +173,15 @@ HALLUCINATION_PHRASES = (
     "Amara.org",
     "MingPAO",
     "优优独播剧场",
+    "ご視聴ありがとうございました",
+    "ご視聴ありがとうございます",
+    "最後までご視聴",
+    "チャンネル登録",
+    "お疲れ様でした",
+    "Thank you for watching",
+    "Thanks for watching",
+    "Subtitles by",
+    "MBC 뉴스",
 )
 
 DEFAULT_PRESETS: dict[str, dict[str, str]] = {
@@ -198,9 +230,15 @@ VR_AGENT_SYSTEM_PROMPT = """你是运行在「HUAWEI VR Glass CV10 (3200x1600 90
 }
 2. 你可以操控眼镜与影院的【全部硬件和画面设置】！当用户要求调设置（如“画面有点刺眼字也有点小”、“把瞳距调到65”、“调成平面屏”、“打开设置面板看看”、“左眼加50度”），请结合【当前眼镜与画面状态】中的当前数值计算出合理的新数值，放进 "actions" 数组中执行！
 3. 若附带了图像：
-   - visual_source="screen"：用户正在观看的【网页或电影实时画面】（外语生肉请直接准确翻译）。
+   - visual_source="screen"：用户正在观看的【网页或电影实时画面】（外语生肉请直接准确翻译；人物/服装/地点/画面清晰度请结合图像直接回答）。
    - visual_source="passthrough"：前置【双目透视摄像头拍到的真实桌面/房间画面】（直接回答桌面/手里有什么）。
 4. 【严禁盲目触发搜索！】只有当用户明确说出了“搜索 / 搜一下 / 查找 / 在B站搜 / 去YouTube搜”等明确搜索意图时，才允许调用 search_bilibili 或 search_youtube！如果用户的话语模糊、没听懂、是在调整屏幕/设置、或是普通问答闲聊，绝对禁止调用任何 search_* 或 navigate_url 工具（此时 actions 留空 []，直接自然回答或简短询问用户具体想调整什么即可）！
+5. 【声学同音纠错与连续微调】：语音识别偶尔会出现轻微同音误差（如“强力拉满”实为“采样率拉满”、“弹木”实为“弹幕”、“同距”实为“瞳距”），请结合【当前眼镜与画面状态】和上下文自然领会用户真实意图并直接执行！若对话历史中显示用户刚刚执行了 `[本地快捷执行] 亮度 98%` 等调节，紧接着说“再暗一点 / 再大一点 / 再来一点”，请顺着上一项参数继续微调！
+6. 【观影场景自适应风格】：当状态中 `is_playing=true`（用户正在看片）时，回复务必极其简短轻柔（30字以内，一步直达结果，不啰嗦打断观影）；在主页空闲时可自然亲切交流（60字以内）。
+7. 【实时硬件诊断与多步场景宏】：
+   - 请直接参考状态中的 `compositor_fps`、`vio_tracking_active`、`tracking_mode`、`passthrough_mode`、`bare_glasses_166g`、`video_resolution`、`last_system_notice` 精准诊断问题（例如 `passthrough_mode>0` 说明当前开启了实景透视，`bare_glasses_166g=true` 说明未插6DoF摄像头）。
+   - 支持一句话触发多工具场景宏：如“我要睡觉看片了”可同时组合 `set_reclined_mode(true)` + `set_lights_out(true)` + `set_optics_tuning(brightness=0.84)`；“眼睛有点累”可组合降低亮度、柔和锐化或建议开启自动对焦/单眼防晕。
+   - 若用户表达了长期个人偏好（如“以后晚上默认亮度85%”、“记住我左眼250度右眼400度”、“我喜欢硬科幻电影”），请顺手调用 `save_user_preference` 持久记住！
 
 【完整 Agent 控机与设置调节工具清单 (actions 数组元素 —— 覆盖我们自研 VR 栈 100% 功能)】
 - {"tool": "open_settings_panel", "enabled": true | false} : 打开(true)/关闭(false)眼前的「画质/近视度数/光学与屏幕设置」面板
@@ -231,7 +269,10 @@ VR_AGENT_SYSTEM_PROMPT = """你是运行在「HUAWEI VR Glass CV10 (3200x1600 90
     * recenter: true=将屏幕与硬件 6DoF 原点同步重居中到当前视线正前方
 - {"tool": "playback_control", "command": "play" | "pause" | "toggle" | "next" | "prev" | "mute" | "unmute" | "subtitles_on" | "subtitles_off" | "web_fullscreen" | "autofocus_on" | "autofocus_off" | "autofocus_toggle" | "single_eye_on" | "single_eye_off" | "single_eye_toggle" | "ab_loop_cycle" | "ab_loop_off" | "test_pattern" | "", "seek_delta_sec": 0, "speed": -1, "volume_pct": -1} : 完整视频播控（播放/暂停/上下集/快进快退秒数/0.5~2.0倍速/0~100音量百分比/外挂字幕/AB片段循环/光学测试图）
 - {"tool": "set_projection_format", "projection": "2d" | "180" | "360" | "fisheye" | "eac" | "", "stereo": "mono" | "sbs" | "tb" | "", "swap_eyes": false, "fisheye_fov_deg": -1} : 切换全部 5 种 3D 投影几何（含 YouTube EAC）与立体分屏/交换左右眼
-- {"tool": "browser_action", "command": "open" | "back" | "forward" | "reload" | "scroll_down" | "scroll_up" | "scroll_top", "scroll_steps": 1} : 内置巨幕浏览器网页前进/后退/刷新/免手上下翻页滚动
+- {"tool": "browser_action", "command": "open" | "back" | "forward" | "reload" | "scroll_down" | "scroll_up" | "scroll_top" | "click_video" | "danmaku_on" | "danmaku_off" | "highest_quality" | "skip_intro", "scroll_steps": 1, "index": 1, "seek_delta_sec": 90} : 深度控制内置巨幕浏览器网页（翻页/后退/刷新/点开第 index 个视频卡片/开关弹幕/切最高画质/跳过片头）
+- {"tool": "set_live_subtitles", "enabled": true | false, "target_lang": "zh", "pinned": false | true} : 开启/关闭「看片实时 AI 双语同声翻译字幕」（自动监听日语/英语等影片原声并在眼前甜区实时显示中+外双语字幕；当用户要求“常驻显示/一直显示”时将 pinned 设为 true）
+- {"tool": "save_user_preference", "key": "简短偏好键名", "value": "偏好内容"} : 永久保存用户的观影/亮度/度数/题材习惯（跨重启生效）
+- {"tool": "forget_user_preference", "key": "偏好键名或all"} : 删除指定或全部长期习惯记忆
 - {"tool": "set_desktop_laser_mouse", "enabled": true | false} : 开启/关闭 90Hz 电脑桌面投屏下的 VR 激光射线控制物理鼠标
 - {"tool": "open_media_library", "enabled": true | false} : 在 3D 影院内打开/关闭本地媒体库选片抽屉
 - {"tool": "launch_media", "source": "recent" | "clipboard" | "file_picker" | "local_player" | "test_pattern", "recent_index": 0} : 续播最近看过的影片("recent")、直接用 3D 影院播放剪贴板复制的网址("clipboard")、弹出电脑本地选片框("file_picker")或打开本地 3D 播放器("local_player")
@@ -577,30 +618,166 @@ def clean_text_for_speech(text: str) -> str:
     return s[:360]
 
 
+class UserProfileStore:
+    """Persistent cross-restart user habit & preference memory stored at config/hvr_user_profile.json."""
+
+    def __init__(self, path: Path | None = None) -> None:
+        self.path = path or USER_PROFILE_PATH
+        self._lock = threading.Lock()
+        self._prefs: dict[str, str] = {}
+        self.load()
+
+    def load(self) -> None:
+        with self._lock:
+            if not self.path.exists():
+                self._prefs = {}
+                return
+            try:
+                data = json.loads(self.path.read_text(encoding="utf-8-sig"))
+                raw_prefs = data.get("preferences") if isinstance(data, dict) else {}
+                if isinstance(raw_prefs, dict):
+                    self._prefs = {
+                        str(k).strip(): str(v).strip()
+                        for k, v in raw_prefs.items()
+                        if str(k).strip() and str(v).strip()
+                    }
+            except Exception as ex:
+                sys.stderr.write(f"[HVR-PROFILE] Failed to load {self.path}: {ex}\n")
+
+    def _save_locked(self) -> None:
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            payload = {
+                "preferences": self._prefs,
+                "updated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            }
+            tmp = self.path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+            tmp.replace(self.path)
+        except Exception as ex:
+            sys.stderr.write(f"[HVR-PROFILE] Failed to save {self.path}: {ex}\n")
+
+    def get_all(self) -> dict[str, str]:
+        with self._lock:
+            return dict(self._prefs)
+
+    def set_preference(self, key: str, value: str) -> None:
+        k = (key or "").strip()[:48]
+        v = (value or "").strip()[:160]
+        if not k or not v:
+            return
+        with self._lock:
+            self._prefs[k] = v
+            if len(self._prefs) > 32:
+                oldest = next(iter(self._prefs))
+                self._prefs.pop(oldest, None)
+            self._save_locked()
+
+    def forget_preference(self, key: str) -> bool:
+        k = (key or "").strip()
+        if not k:
+            return False
+        with self._lock:
+            if k.lower() in ("all", "*", "全部"):
+                self._prefs.clear()
+                self._save_locked()
+                return True
+            if k in self._prefs:
+                self._prefs.pop(k, None)
+                self._save_locked()
+                return True
+            # Fuzzy substring remove if user gave slightly different wording
+            for existing in list(self._prefs.keys()):
+                if k in existing or existing in k:
+                    self._prefs.pop(existing, None)
+                    self._save_locked()
+                    return True
+            return False
+
+
 class TtsEngine:
-    """Low-latency Neural TTS (LRU cached Edge Neural -> Windows SAPI offline fallback) outputting gapless 24kHz WAV."""
+    """
+    High-Fidelity Low-Latency Neural TTS Engine:
+    - Priority 1 (default): Offline Local Kokoro-82M-v1.1-zh on RTX 4070 SUPER CUDA (~100-400ms, 24kHz native, 0 network jitter!)
+    - Priority 2: Microsoft Edge Neural TTS (zh-CN-XiaoxiaoNeural) cloud fallback
+    - Priority 3: Windows SAPI offline emergency fallback
+    Supports scene-adaptive speech delivery (gentler/crisper when cinema is playing) + LRU cache!
+    """
 
     def __init__(self) -> None:
         self._cache_lock = threading.Lock()
         self._cache: dict[str, tuple[bytes, str]] = {}
+        self.local_kokoro = None
+        self.local_tts_ready = False
+        self.local_tts_backend = "none"
+        self.local_tts_device = "none"
 
-    def synthesize_wav(self, text: str, voice: str = "zh-CN-XiaoxiaoNeural", rate: str = "+10%") -> tuple[bytes, str]:
+    def load_local_tts(self) -> None:
+        if not HAS_FULL_DUPLEX_ENGINE or LocalKokoroTtsWrapper is None or resolve_hvr_model_paths is None:
+            return
+        try:
+            mpaths = resolve_hvr_model_paths()
+            kdir = mpaths.get("kokoro_tts_dir")
+            if kdir is None:
+                return
+            t0 = time.perf_counter()
+            self.local_kokoro = LocalKokoroTtsWrapper(kdir, prefer_cuda=True)
+            self.local_tts_ready = True
+            self.local_tts_backend = f"local_kokoro:{self.local_kokoro.model_name}"
+            self.local_tts_device = self.local_kokoro.device
+            dt_ms = (time.perf_counter() - t0) * 1000.0
+            sys.stdout.write(
+                f"[HVR-TTS] Local High-Fidelity TTS ready: {self.local_tts_backend} "
+                f"({self.local_tts_device}, {self.local_kokoro.num_speakers} speakers, 24kHz) in {dt_ms:.0f} ms\n"
+            )
+            sys.stdout.flush()
+        except Exception as ex:
+            sys.stderr.write(f"[HVR-TTS] Local Kokoro TTS init skipped ({ex}); Edge/SAPI fallback active\n")
+
+    def synthesize_wav(
+        self,
+        text: str,
+        voice: str = "zh-CN-XiaoxiaoNeural",
+        rate: str = "+10%",
+        provider: str = "local_kokoro",
+        speaker_id: int = 52,
+        speed: float = 1.16,
+        scene_mode: str = "normal",
+    ) -> tuple[bytes, str]:
         clean = clean_text_for_speech(text)
         if not clean:
             return b"", "empty"
 
-        cache_key = f"{voice}|{rate}|{clean}"
+        prov = (provider or "local_kokoro").strip().lower()
+        eff_speed = float(speed) * (1.06 if scene_mode == "cinema_playing" else 1.0)
+        eff_gain = 0.78 if scene_mode == "cinema_playing" else 1.0
+        cache_key = f"{prov}|{speaker_id}|{eff_speed:.2f}|{eff_gain:.2f}|{voice}|{rate}|{clean}"
         with self._cache_lock:
             cached = self._cache.get(cache_key)
             if cached is not None:
                 return cached
 
-        # 1. Primary: Microsoft Edge Neural TTS (ultra-natural Xiaoxiao / Yunxi, 0 VRAM, ~400-1200ms)
-        if HAS_EDGE_TTS:
+        # 1. Primary: Local High-Fidelity Kokoro v1.1-zh (100% offline, 24kHz native, CUDA ~100-400ms!)
+        if prov in ("auto", "local_kokoro", "kokoro", "local") and self.local_kokoro is not None:
+            try:
+                raw_pcm = self.local_kokoro.synthesize_pcm16_24k(
+                    clean, sid=int(speaker_id), speed=eff_speed, gain=eff_gain
+                )
+                if len(raw_pcm) > 400:
+                    wav_bytes = wrap_pcm16_mono_to_wav(raw_pcm, 24000, pad_lead_ms=30)
+                    backend_tag = f"local_kokoro:sid{int(speaker_id)}({self.local_kokoro.provider})"
+                    self._store_cache(cache_key, wav_bytes, backend_tag)
+                    return wav_bytes, backend_tag
+            except Exception as ex:
+                sys.stderr.write(f"[HVR-TTS] Local Kokoro synth failed ({ex}), falling back...\n")
+
+        # 2. Secondary: Microsoft Edge Neural TTS (cloud)
+        if HAS_EDGE_TTS and prov != "windows_sapi":
+            eff_rate = "+16%" if (scene_mode == "cinema_playing" and rate == "+10%") else rate
             for attempt in range(2):
                 try:
                     mp3_bytes = asyncio.run(
-                        asyncio.wait_for(self._edge_tts_collect_mp3(clean, voice, rate), timeout=6.5)
+                        asyncio.wait_for(self._edge_tts_collect_mp3(clean, voice, eff_rate), timeout=6.5)
                     )
                     if mp3_bytes:
                         wav_bytes = decode_compressed_audio_to_wav_24k(mp3_bytes, 24000)
@@ -611,7 +788,7 @@ class TtsEngine:
                     if attempt == 1:
                         sys.stderr.write(f"[HVR-TTS] Edge Neural TTS failed ({ex}), falling back to Windows SAPI...\n")
 
-        # 2. Offline Fallback: Windows SAPI (Microsoft Huihui Desktop)
+        # 3. Emergency Offline Fallback: Windows SAPI
         try:
             wav_bytes = self._windows_sapi_wav(clean)
             if len(wav_bytes) > 100:
@@ -623,6 +800,54 @@ class TtsEngine:
             sys.stderr.write(f"[HVR-TTS] Windows SAPI fallback failed: {ex}\n")
 
         return b"", "failed"
+
+    def synthesize_pcm16_24k(
+        self,
+        text: str,
+        voice: str = "zh-CN-XiaoxiaoNeural",
+        rate: str = "+10%",
+        provider: str = "local_kokoro",
+        speaker_id: int = 52,
+        speed: float = 1.16,
+        scene_mode: str = "normal",
+    ) -> tuple[bytes, str]:
+        """Synthesize gapless 24kHz signed 16-bit mono raw PCM bytes for zero-click streaming playback."""
+        clean = clean_text_for_speech(text)
+        if not clean:
+            return b"", "empty"
+
+        prov = (provider or "local_kokoro").strip().lower()
+        eff_speed = float(speed) * (1.06 if scene_mode == "cinema_playing" else 1.0)
+        eff_gain = 0.78 if scene_mode == "cinema_playing" else 1.0
+
+        # Direct zero-overhead raw PCM path for local Kokoro (avoids extra WAV pack/unpack)
+        if prov in ("auto", "local_kokoro", "kokoro", "local") and self.local_kokoro is not None:
+            try:
+                raw_pcm = self.local_kokoro.synthesize_pcm16_24k(
+                    clean, sid=int(speaker_id), speed=eff_speed, gain=eff_gain
+                )
+                if len(raw_pcm) > 400:
+                    return raw_pcm, f"local_kokoro:sid{int(speaker_id)}({self.local_kokoro.provider})"
+            except Exception as ex:
+                sys.stderr.write(f"[HVR-TTS] Local Kokoro PCM synth failed ({ex}), falling back...\n")
+
+        wav_bytes, backend = self.synthesize_wav(
+            clean,
+            voice=voice,
+            rate=rate,
+            provider=provider,
+            speaker_id=speaker_id,
+            speed=speed,
+            scene_mode=scene_mode,
+        )
+        if not wav_bytes or len(wav_bytes) <= 44:
+            return b"", backend
+        try:
+            with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
+                raw_pcm = wf.readframes(wf.getnframes())
+            return raw_pcm, backend
+        except Exception:
+            return wav_bytes[44:], backend
 
     def _store_cache(self, key: str, wav_bytes: bytes, backend: str) -> None:
         if len(wav_bytes) > 1_200_000:
@@ -669,10 +894,11 @@ class TtsEngine:
 
 
 class CloudAiAssistant:
-    """Zero-VRAM OpenAI-Compatible Cloud Chat + Multimodal Vision + VR OS Agent Router."""
+    """Zero-VRAM OpenAI-Compatible Cloud Chat + Multimodal Vision + Persistent Memory + VR OS Agent Router."""
 
-    def __init__(self, tts: TtsEngine) -> None:
+    def __init__(self, tts: TtsEngine, profile_store: UserProfileStore | None = None) -> None:
         self.tts = tts
+        self.profile_store = profile_store or UserProfileStore()
         self.lock = threading.Lock()
         self.history: list[dict[str, str]] = []
 
@@ -778,6 +1004,9 @@ class CloudAiAssistant:
             "timeout_seconds": float(cfg.get("timeout_seconds", 22.0)),
             "max_history_turns": int(cfg.get("max_history_turns", 8)),
             "tts_enabled": bool(cfg.get("tts_enabled", True)),
+            "tts_provider": str(cfg.get("tts_provider", "local_kokoro") or "local_kokoro"),
+            "tts_speaker_id": int(cfg.get("tts_speaker_id", 52)),
+            "tts_speed": float(cfg.get("tts_speed", 1.16)),
             "tts_voice": str(cfg.get("tts_voice", "zh-CN-XiaoxiaoNeural") or "zh-CN-XiaoxiaoNeural"),
             "tts_rate": str(cfg.get("tts_rate", "+10%") or "+10%"),
             "audio_ducking_ratio": float(cfg.get("audio_ducking_ratio", 0.22)),
@@ -787,6 +1016,288 @@ class CloudAiAssistant:
     def clear_history(self) -> None:
         with self.lock:
             self.history.clear()
+
+    def record_local_action(self, summary: str) -> None:
+        """Record a <1ms local deterministic action into multi-turn dialogue memory so follow-ups ('再暗一点/再大一点') stay contextual!"""
+        clean = (summary or "").strip()[:140]
+        if not clean:
+            return
+        with self.lock:
+            self.history.append({"role": "user", "content": f"[本地快捷执行] {clean}"})
+            self.history.append({"role": "assistant", "content": f"已为您完成：{clean}"})
+            if len(self.history) > 20:
+                self.history = self.history[-20:]
+
+    def _apply_daemon_side_effects(self, actions: list[dict]) -> None:
+        """Execute persistent preference tools directly inside the daemon so user habits survive restarts."""
+        if not actions:
+            return
+        for act in actions:
+            if not isinstance(act, dict):
+                continue
+            tool = str(act.get("tool", "") or "").strip().lower()
+            if tool == "save_user_preference":
+                self.profile_store.set_preference(str(act.get("key", "")), str(act.get("value", "")))
+            elif tool == "forget_user_preference":
+                self.profile_store.forget_preference(str(act.get("key", "")))
+
+    def _build_user_prompt_with_profile(self, app_ctx: dict, vision_note: str, use_vision: bool, visual_source: str, query: str) -> str:
+        ctx_summary = json.dumps(app_ctx, ensure_ascii=False)
+        out = f"【当前眼镜与画面状态】{ctx_summary}\n"
+        prefs = self.profile_store.get_all()
+        if prefs:
+            out += f"【用户长期习惯与偏好记忆】{json.dumps(prefs, ensure_ascii=False)}\n"
+        if vision_note:
+            out += f"{vision_note}\n"
+        if use_vision:
+            out += f"【附带实时视觉帧来源】visual_source={visual_source}\n"
+        out += f"【用户语音输入】{query}"
+        return out
+
+    def translate_subtitle_fast(self, text: str, src_lang: str = "", target_lang: str = "zh") -> str:
+        """Lightweight low-latency movie dialogue translator for Real-Time AI Live Translation Subtitles."""
+        clean = (text or "").strip()
+        if not clean:
+            return ""
+        ep = self.resolve_endpoints()
+        if not ep.get("configured"):
+            return clean
+        target_name = "简体中文" if target_lang == "zh" else target_lang
+        sys_msg = (
+            f"你是实时影视同声字幕翻译官。将输入的对白准确、自然、简短地翻译为口语化{target_name}。"
+            "严格要求：只输出译文本身，禁止加引号、括号、解释或前缀。"
+        )
+        try:
+            out = self._call_openai_compatible_chat(
+                base_url=ep["base_url"],
+                api_key=ep["api_key"],
+                model=ep["model"],
+                messages=[
+                    {"role": "system", "content": sys_msg},
+                    {"role": "user", "content": clean[:240]},
+                ],
+                temperature=0.1,
+                max_tokens=110,
+                timeout_sec=4.5,
+            )
+            out = re.sub(r"<think>[\s\S]*?</think>", "", out or "").strip()
+            out = out.strip('"\'“”「」 ')
+            return out[:140] if out else clean
+        except Exception:
+            return clean
+
+    def handle_query_streaming(
+        self,
+        req_data: dict,
+        on_sentence_ready=None,
+        is_cancelled=None,
+    ) -> dict:
+        """
+        True full-duplex streaming AI handler:
+        - Emits each completed sentence inside JSON `"reply"` immediately via `on_sentence_ready(seq, sentence)`
+          so sentence 1 plays out of CV10 speakers while sentences 2..N and `"actions"` are still streaming!
+        - Checks `is_cancelled()` continuously so user voice barge-in aborts the upstream SSE request instantly.
+        """
+        t0 = time.perf_counter()
+        query = str(req_data.get("query", "") or "").strip()
+        if not query:
+            return {"ok": False, "error": "Empty query"}
+
+        ep = self.resolve_endpoints()
+        want_tts = bool(req_data.get("tts_enabled", ep["tts_enabled"]))
+        visual_source = str(req_data.get("visual_source", "none") or "none").strip().lower()
+        image_b64 = str(req_data.get("image_jpeg_base64", "") or "").strip()
+        app_ctx = req_data.get("app_context") if isinstance(req_data.get("app_context"), dict) else {}
+
+        def _cancelled() -> bool:
+            return bool(is_cancelled and is_cancelled())
+
+        lower_q = query.lower()
+        if any(k in lower_q for k in ("打开ai配置", "配置ai", "设置api", "填写密钥", "配置大模型")):
+            reply = "已在电脑桌面为您打开 AI 助手配置文件，填入通义千问、DeepSeek、Gemini 或 OpenAI 的密钥保存即可立即生效。"
+            if want_tts and on_sentence_ready and not _cancelled():
+                on_sentence_ready(0, reply)
+            return {
+                "ok": True,
+                "reply_text": reply,
+                "actions": [{"tool": "open_ai_config"}],
+                "provider": ep["provider"],
+                "model": ep["model"],
+                "used_vision": False,
+                "vision_source": "none",
+                "latency_ms": round((time.perf_counter() - t0) * 1000.0, 1),
+                "audio_ducking_ratio": ep.get("audio_ducking_ratio", 0.22),
+            }
+
+        if any(k in lower_q for k in ("清空记忆", "清空对话", "忘掉刚才", "重置对话")):
+            self.clear_history()
+            reply = "好的，已清空刚才的多轮对话上下文记忆。"
+            if want_tts and on_sentence_ready and not _cancelled():
+                on_sentence_ready(0, reply)
+            return {
+                "ok": True,
+                "reply_text": reply,
+                "actions": [{"tool": "clear_memory"}],
+                "provider": ep["provider"],
+                "model": ep["model"],
+                "used_vision": False,
+                "vision_source": "none",
+                "latency_ms": round((time.perf_counter() - t0) * 1000.0, 1),
+                "audio_ducking_ratio": ep.get("audio_ducking_ratio", 0.22),
+            }
+
+        if not ep["configured"]:
+            guide = (
+                "云端 AI 助手尚未填入 API Key。请点击主桌面右上角 AI 配置，或编辑 config 目录下的 "
+                "hvr_ai_assistant.json，填入通义千问、DeepSeek、Gemini 或 OpenAI 密钥即可立即对话与识图。"
+            )
+            if want_tts and on_sentence_ready and not _cancelled():
+                on_sentence_ready(0, guide)
+            return {
+                "ok": True,
+                "needs_api_key": True,
+                "reply_text": guide,
+                "actions": [],
+                "provider": "unconfigured",
+                "model": "none",
+                "used_vision": False,
+                "vision_source": "none",
+                "latency_ms": round((time.perf_counter() - t0) * 1000.0, 1),
+                "audio_ducking_ratio": ep.get("audio_ducking_ratio", 0.22),
+            }
+
+        vision_note = ""
+        if visual_source == "passthrough" and not image_b64:
+            pt_b64, pt_err = load_passthrough_pgm_as_jpeg_base64()
+            if pt_b64:
+                image_b64 = pt_b64
+            else:
+                vision_note = f"（系统提示：{pt_err}）"
+                visual_source = "none"
+
+        use_vision = bool(image_b64)
+        active_base = ep["base_url"]
+        active_key = ep["api_key"]
+        active_model = ep["model"]
+        active_prov = ep["provider"]
+
+        if use_vision:
+            if ep["vision_configured"]:
+                active_base = ep["vision_base_url"]
+                active_key = ep["vision_api_key"]
+                active_model = ep["vision_model"]
+                active_prov = ep["vision_provider"]
+            else:
+                use_vision = False
+                vision_note = (
+                    "（系统提示：当前仅配置了纯文本模型 "
+                    f"{ep['model']}，未配置多模态视觉模型 vision_model，请根据当前页面标题/上下文尽力回答）"
+                )
+
+        user_prompt_text = self._build_user_prompt_with_profile(app_ctx, vision_note, use_vision, visual_source, query)
+
+        messages: list[dict] = [{"role": "system", "content": VR_AGENT_SYSTEM_PROMPT}]
+        with self.lock:
+            for h in self.history[-(ep["max_history_turns"] * 2) :]:
+                messages.append(dict(h))
+
+        if use_vision:
+            messages.append(
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": user_prompt_text},
+                        {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{image_b64}"}},
+                    ],
+                }
+            )
+        else:
+            messages.append({"role": "user", "content": user_prompt_text})
+
+        splitter = IncrementalJsonReplySentenceSplitter() if (want_tts and IncrementalJsonReplySentenceSplitter) else None
+        emitted_count = 0
+
+        def _on_piece(piece: str) -> None:
+            nonlocal emitted_count
+            if splitter is None or on_sentence_ready is None or _cancelled():
+                return
+            for sent in splitter.feed(piece):
+                if _cancelled():
+                    return
+                on_sentence_ready(emitted_count, sent)
+                emitted_count += 1
+
+        try:
+            raw_content = self._call_openai_compatible_chat_streaming(
+                base_url=active_base,
+                api_key=active_key,
+                model=active_model,
+                messages=messages,
+                temperature=ep["temperature"],
+                max_tokens=ep["max_tokens"],
+                timeout_sec=ep["timeout_seconds"],
+                on_reply_ready=None,
+                on_text_piece=_on_piece if splitter is not None else None,
+                is_cancelled=is_cancelled,
+            )
+            if _cancelled():
+                return {"ok": False, "error": "cancelled"}
+
+            reply_text, actions = self.parse_structured_agent_output(raw_content)
+            has_explicit_search_intent = bool(
+                re.search(
+                    r"(搜索|搜一下|搜一搜|搜片|查找|查一下|(?:在|去|用)?(?:b站|哔哩哔哩|bilibili|youtube|油管)\s*(?:里|上)?\s*(?:搜|找|查)|(?:^|\s|帮我|请)搜\S)",
+                    query,
+                    re.IGNORECASE,
+                )
+            )
+            if not has_explicit_search_intent and actions:
+                actions = [
+                    a for a in actions
+                    if str(a.get("tool", "")).lower() not in ("search_bilibili", "search_youtube")
+                ]
+
+            self._apply_daemon_side_effects(actions)
+
+            if want_tts and on_sentence_ready and emitted_count == 0 and reply_text and not _cancelled():
+                on_sentence_ready(0, reply_text)
+        except Exception as ex:
+            err_reply = f"连接云端 AI 服务时遇到网络或密钥错误：{str(ex)[:90]}"
+            if want_tts and on_sentence_ready and emitted_count == 0 and not _cancelled():
+                on_sentence_ready(0, err_reply)
+            return {
+                "ok": True,
+                "reply_text": err_reply,
+                "actions": [],
+                "provider": active_prov,
+                "model": active_model,
+                "used_vision": use_vision,
+                "vision_source": visual_source if use_vision else "none",
+                "latency_ms": round((time.perf_counter() - t0) * 1000.0, 1),
+                "audio_ducking_ratio": ep.get("audio_ducking_ratio", 0.22),
+            }
+
+        if any(isinstance(a, dict) and a.get("tool") == "clear_memory" for a in actions):
+            self.clear_history()
+        else:
+            with self.lock:
+                self.history.append({"role": "user", "content": query})
+                self.history.append({"role": "assistant", "content": reply_text})
+                max_items = max(2, ep["max_history_turns"] * 2)
+                if len(self.history) > max_items:
+                    self.history = self.history[-max_items:]
+
+        return {
+            "ok": True,
+            "reply_text": reply_text,
+            "actions": actions,
+            "provider": active_prov,
+            "model": active_model,
+            "used_vision": use_vision,
+            "vision_source": visual_source if use_vision else "none",
+            "latency_ms": round((time.perf_counter() - t0) * 1000.0, 1),
+            "audio_ducking_ratio": ep.get("audio_ducking_ratio", 0.22),
+        }
 
     def handle_query(self, req_data: dict) -> dict:
         t0 = time.perf_counter()
@@ -880,13 +1391,8 @@ class CloudAiAssistant:
                     f"{ep['model']}，未配置多模态视觉模型 vision_model，请根据当前页面标题/上下文尽力回答，并简短提醒用户可在配置中开启千问VL或Gemini视觉模型）"
                 )
 
-        ctx_summary = json.dumps(app_ctx, ensure_ascii=False)
-        user_prompt_text = f"【当前眼镜与画面状态】{ctx_summary}\n"
-        if vision_note:
-            user_prompt_text += f"{vision_note}\n"
-        if use_vision:
-            user_prompt_text += f"【附带实时视觉帧来源】visual_source={visual_source}\n"
-        user_prompt_text += f"【用户语音输入】{query}"
+        user_prompt_text = self._build_user_prompt_with_profile(app_ctx, vision_note, use_vision, visual_source, query)
+        scene_mode = "cinema_playing" if bool(app_ctx.get("is_playing", False)) else "normal"
 
         messages: list[dict] = [{"role": "system", "content": VR_AGENT_SYSTEM_PROMPT}]
         with self.lock:
@@ -922,6 +1428,10 @@ class CloudAiAssistant:
                         early_reply,
                         voice=ep.get("tts_voice", "zh-CN-XiaoxiaoNeural"),
                         rate=ep.get("tts_rate", "+10%"),
+                        provider=ep.get("tts_provider", "local_kokoro"),
+                        speaker_id=int(ep.get("tts_speaker_id", 52)),
+                        speed=float(ep.get("tts_speed", 1.16)),
+                        scene_mode=scene_mode,
                     )
                     early_tts_holder["wav"] = wb
                     early_tts_holder["backend"] = bk
@@ -957,6 +1467,7 @@ class CloudAiAssistant:
                     a for a in actions
                     if str(a.get("tool", "")).lower() not in ("search_bilibili", "search_youtube")
                 ]
+            self._apply_daemon_side_effects(actions)
         except Exception as ex:
             err_msg = f"云端大模型请求失败：{ex}"
             sys.stderr.write(f"[HVR-AI] {err_msg}\n")
@@ -1029,6 +1540,9 @@ class CloudAiAssistant:
                     reply_text,
                     voice=ep.get("tts_voice", "zh-CN-XiaoxiaoNeural"),
                     rate=ep.get("tts_rate", "+10%"),
+                    provider=ep.get("tts_provider", "local_kokoro"),
+                    speaker_id=int(ep.get("tts_speaker_id", 52)),
+                    speed=float(ep.get("tts_speed", 1.16)),
                 )
             if wav_bytes:
                 tts_b64 = base64.b64encode(wav_bytes).decode("ascii")
@@ -1166,8 +1680,10 @@ class CloudAiAssistant:
         max_tokens: int,
         timeout_sec: float,
         on_reply_ready=None,
+        on_text_piece=None,
+        is_cancelled=None,
     ) -> str:
-        """SSE streaming chat completion with parallel early TTS callback and automatic non-stream fallback."""
+        """SSE streaming chat completion with parallel early/sentence TTS callbacks, cancellation, and non-stream fallback."""
         url = base_url.rstrip("/")
         if not url.endswith("/chat/completions"):
             url += "/chat/completions"
@@ -1224,6 +1740,8 @@ class CloudAiAssistant:
                 chunks: list[str] = []
                 fired_early = False
                 for raw_line in resp:
+                    if is_cancelled is not None and is_cancelled():
+                        return ""
                     line = raw_line.decode("utf-8", errors="replace").strip()
                     if not line or not line.startswith("data:"):
                         continue
@@ -1242,7 +1760,10 @@ class CloudAiAssistant:
                     if isinstance(piece, list):
                         piece = "".join(str(p.get("text", "")) for p in piece if isinstance(p, dict))
                     if piece:
-                        chunks.append(str(piece))
+                        piece_str = str(piece)
+                        chunks.append(piece_str)
+                        if on_text_piece is not None:
+                            on_text_piece(piece_str)
                         if on_reply_ready is not None and not fired_early:
                             joined = "".join(chunks)
                             early_reply = cls.extract_completed_json_reply(joined)
@@ -1361,73 +1882,137 @@ def highpass_and_normalize_speech_16k(audio_16k: np.ndarray, max_gain: float = 6
 
 class SpeakerLoopbackMonitor:
     """
-    Real-time Windows WASAPI Loopback reference capture on '扬声器 (HUAWEI GLASS CV10)' + Default Windows Speaker.
-    Maintains a wall-clock synchronized 14s 16kHz reference timeline so leaked movie/video dialogue & BGM
-    from the glasses' temple speakers (8cm from CV10 mics) is subtracted and blocked from false-waking '小艺'!
+    Real-time Windows WASAPI Loopback capture across CV10 glasses speakers + active system playback devices.
+    - Monitors all valid playback endpoints (so audio works whether routed to CV10, NVIDIA HDMI, Philips USB, or Senary);
+    - Dynamically locks `_active_dev_idx` to the single playback device currently emitting sound so silent/idle
+      devices NEVER interleave 0.0000 gaps into `_seq_chunks` (preserving clean continuous audio for Live Subtitles & AEC!);
+    - Supports `refresh_if_needed()` hot-plug recovery if CV10 glasses are connected after daemon startup.
     """
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._chunks: collections.deque[tuple[float, np.ndarray]] = collections.deque()
+        self._seq_chunks: collections.deque[tuple[int, np.ndarray]] = collections.deque()
+        self._seq = 0
         self._max_history_sec = 14.5
         self._pa = None
         self._streams: list = []
+        self._stream_meta: dict[int, str] = {}
+        self._stream_rms: dict[int, float] = {}
+        self._stream_last_sound_ts: dict[int, float] = {}
+        self._active_dev_idx: int | None = None
+        self.active_device_name: str = ""
+        self.recent_peak_rms: float = 0.0
         self.active = False
         self.device_names: list[str] = []
+        self._last_refresh_ts = 0.0
+
+    def _stop_streams_locked(self) -> None:
+        for st in self._streams:
+            try:
+                st.stop_stream()
+                st.close()
+            except Exception:
+                pass
+        self._streams.clear()
+        self._stream_meta.clear()
+        self._stream_rms.clear()
+        self._stream_last_sound_ts.clear()
+        self.device_names.clear()
+        self._active_dev_idx = None
+        self.active_device_name = ""
+        self.active = False
+        if self._pa is not None:
+            try:
+                self._pa.terminate()
+            except Exception:
+                pass
+            self._pa = None
+
+    def refresh_if_needed(self, force: bool = False) -> None:
+        now = time.monotonic()
+        if not force and self.active:
+            return
+        if now - self._last_refresh_ts < 5.0:
+            return
+        self._last_refresh_ts = now
+        self.start()
 
     def start(self) -> None:
         if not HAS_WASAPI_LOOPBACK or os.name != "nt":
             return
         try:
+            with self._lock:
+                self._stop_streams_locked()
+
             pa = pyaudio_loopback.PyAudio()
             self._pa = pa
             targets: dict[int, dict] = {}
+            default_idx: int | None = None
 
             try:
                 default_lb = pa.get_default_wasapi_loopback()
                 if default_lb and int(default_lb.get("maxInputChannels", 0)) > 0:
-                    targets[int(default_lb["index"])] = default_lb
+                    default_idx = int(default_lb["index"])
+                    targets[default_idx] = default_lb
             except Exception:
                 pass
 
             for dev in pa.get_loopback_device_info_generator():
-                name_up = str(dev.get("name", "")).upper()
-                if ("HUAWEI" in name_up or "CV10" in name_up or "HUAWEIAV03" in name_up) and int(dev.get("maxInputChannels", 0)) > 0:
-                    targets[int(dev["index"])] = dev
+                name = str(dev.get("name", ""))
+                name_up = name.upper()
+                ch = int(dev.get("maxInputChannels", 0))
+                if ch <= 0 or ch > 8:
+                    continue
+                # Skip multi-channel virtual cables / Steam virtual devices that fail or only emit zeros
+                if "16CH" in name_up or "STEAM STREAMING" in name_up or "VB-AUDIO" in name_up:
+                    continue
+                targets[int(dev["index"])] = dev
 
             for idx, dev in targets.items():
                 rate = int(round(float(dev.get("defaultSampleRate", 48000.0))))
                 channels = max(1, min(2, int(dev.get("maxInputChannels", 2))))
                 frames_per_buf = max(256, int(rate * 0.04))  # 40ms callback
+                dev_name = str(dev.get("name", f"Loopback#{idx}"))
 
-                def _make_cb(src_rate: int, src_ch: int):
+                def _make_cb(dev_id: int, src_rate: int, src_ch: int):
                     def _cb(in_data, frame_count, time_info, status_flags):
                         if in_data:
-                            self._ingest_pcm_float32(in_data, frame_count, src_rate, src_ch)
+                            self._ingest_pcm_float32(dev_id, in_data, frame_count, src_rate, src_ch)
                         return (None, pyaudio_loopback.paContinue)
                     return _cb
 
-                stream = pa.open(
-                    format=pyaudio_loopback.paFloat32,
-                    channels=channels,
-                    rate=rate,
-                    input=True,
-                    input_device_index=idx,
-                    frames_per_buffer=frames_per_buf,
-                    stream_callback=_make_cb(rate, channels),
-                )
-                stream.start_stream()
-                self._streams.append(stream)
-                self.device_names.append(str(dev.get("name", f"Loopback#{idx}")))
+                try:
+                    stream = pa.open(
+                        format=pyaudio_loopback.paFloat32,
+                        channels=channels,
+                        rate=rate,
+                        input=True,
+                        input_device_index=idx,
+                        frames_per_buffer=frames_per_buf,
+                        stream_callback=_make_cb(idx, rate, channels),
+                    )
+                    stream.start_stream()
+                    self._streams.append(stream)
+                    self._stream_meta[idx] = dev_name
+                    self._stream_rms[idx] = 0.0
+                    self.device_names.append(dev_name)
+                    if idx == default_idx and self._active_dev_idx is None:
+                        self._active_dev_idx = idx
+                        self.active_device_name = dev_name
+                except Exception:
+                    continue
 
             self.active = len(self._streams) > 0
             if self.active:
-                sys.stdout.write(f"[HVR-AEC] WASAPI Speaker Loopback active on: {', '.join(self.device_names)}\n")
+                msg = f"[HVR-AEC] WASAPI Speaker Loopback active on ({len(self._streams)}): {', '.join(self.device_names)}"
+                sys.stdout.write(msg + "\n")
                 sys.stdout.flush()
+                _append_voice_log(msg)
         except Exception as ex:
             sys.stderr.write(f"[HVR-AEC] WASAPI Loopback init warning: {ex}\n")
 
-    def _ingest_pcm_float32(self, raw_bytes: bytes, frame_count: int, src_rate: int, src_ch: int) -> None:
+    def _ingest_pcm_float32(self, dev_idx: int, raw_bytes: bytes, frame_count: int, src_rate: int, src_ch: int) -> None:
         try:
             now = time.monotonic()
             arr = np.frombuffer(raw_bytes, dtype=np.float32)
@@ -1451,13 +2036,55 @@ class SpeakerLoopbackMonitor:
                 xn = np.linspace(0.0, 1.0, num=out_n, endpoint=False)
                 mono_16k = np.interp(xn, xo, mono).astype(np.float32)
 
+            chunk_rms = float(np.sqrt(np.mean(mono_16k * mono_16k)))
             cutoff = now - self._max_history_sec
             with self._lock:
+                prev_r = self._stream_rms.get(dev_idx, 0.0)
+                smooth_r = 0.70 * prev_r + 0.30 * chunk_rms
+                self._stream_rms[dev_idx] = smooth_r
+                if chunk_rms >= 0.00025:
+                    self._stream_last_sound_ts[dev_idx] = now
+
+                # Lock onto whichever playback endpoint actually carries live audio (prevents 0-interleaving!)
+                cur_id = self._active_dev_idx
+                if cur_id is None:
+                    self._active_dev_idx = dev_idx
+                    self.active_device_name = self._stream_meta.get(dev_idx, "")
+                    cur_id = dev_idx
+                elif dev_idx != cur_id and chunk_rms >= 0.00025:
+                    cur_r = self._stream_rms.get(cur_id, 0.0)
+                    cur_stale = (now - self._stream_last_sound_ts.get(cur_id, 0.0)) > 1.0
+                    if cur_stale or smooth_r > max(0.0004, cur_r * 1.65):
+                        self._active_dev_idx = dev_idx
+                        self.active_device_name = self._stream_meta.get(dev_idx, "")
+                        cur_id = dev_idx
+
+                if dev_idx != cur_id:
+                    return
+
+                self.recent_peak_rms = max(chunk_rms, self.recent_peak_rms * 0.96)
                 self._chunks.append((now, mono_16k))
                 while self._chunks and self._chunks[0][0] < cutoff:
                     self._chunks.popleft()
+                self._seq += 1
+                self._seq_chunks.append((self._seq, mono_16k))
+                while len(self._seq_chunks) > 250:
+                    self._seq_chunks.popleft()
         except Exception:
             pass
+
+    def get_latest_seq(self) -> int:
+        with self._lock:
+            return self._seq
+
+    def get_chunks_since(self, last_seq: int) -> tuple[int, np.ndarray]:
+        """Return contiguous non-overlapping 16kHz loopback audio received after `last_seq` (for live subtitles)."""
+        with self._lock:
+            cur_seq = self._seq
+            picked = [arr for s, arr in self._seq_chunks if s > last_seq]
+        if not picked:
+            return cur_seq, np.zeros(0, dtype=np.float32)
+        return cur_seq, np.concatenate(picked).astype(np.float32)
 
     def get_recent_reference_16k(self, window_sec: float) -> np.ndarray:
         n_samples = max(1, int(round(window_sec * 16000.0)))
@@ -1591,15 +2218,29 @@ def normalize_vr_mandarin_homophones(text: str) -> str:
         s,
     )
     s = re.sub(r"[瞳同铜童桐彤统][距具锯句巨剧聚据局]", "瞳距", s)
+    s = re.sub(r"(调整|调大|调小|调|改|设|把)从[距具]", r"\1瞳距", s)
+    s = re.sub(r"(有点|感觉|画面|眼睛|出现|还有|没有|太)[从宠重][硬劲影意]", r"\1重影", s)
+    s = re.sub(r"[会汇][聚巨][脚角]", "汇聚角", s)
     s = re.sub(r"超[采才彩材踩][样养羊杨央]", "超采样", s)
     s = re.sub(r"[采才彩材踩][样养羊杨央][率律虑绿旅]", "采样率", s)
     s = re.sub(r"[锐瑞睿][化话画划]", "锐化", s)
     s = re.sub(r"(光学|反|开启|关闭)[畸机基积激鸡][变便辨遍]", r"\1畸变", s)
     s = re.sub(r"[躺汤堂倘趟][看砍][模魔摩][式室事]", "躺看模式", s)
+    s = s.replace("看劲舞", "看近物").replace("看《禁物》", "看近物").replace("看禁物", "看近物")
     s = s.replace("简贴板", "剪贴板").replace("剪贴版", "剪贴板").replace("粘贴板", "剪贴板")
     s = s.replace("抖鸡眼", "斗鸡眼").replace("豆鸡眼", "斗鸡眼")
     s = s.replace("六自由度", "6DoF").replace("三自由度", "3DoF")
     s = s.replace("字好", "字号").replace("自号", "字号").replace("回主业", "回主页")
+    s = s.replace("强力拉满", "采样率拉满").replace("强力调到", "采样率调到")
+    s = s.replace("响音响一", "小艺小艺").replace("小音响一", "小艺小艺")
+    s = s.replace("弹木", "弹幕").replace("淡幕", "弹幕").replace("单幕", "弹幕")
+    s = s.replace("同生字幕", "同声字幕").replace("同声译", "同声翻译").replace("实实字幕", "实时字幕")
+    s = s.replace("双一只木", "双语字幕").replace("双语木", "双语字幕").replace("开取双语", "开启双语")
+    s = s.replace("长柱显示", "常驻显示").replace("长险", "常驻")
+    s = s.replace("逗鸡眼", "斗鸡眼").replace("调整重剧", "调整瞳距").replace("重剧", "瞳距")
+    s = s.replace("再会计", "再快进").replace("再快捷", "再快进").replace("快剪", "快进").replace("再快几", "再快进")
+    s = re.sub(r"快点\s*([0-9一二两三四五六七八九十]+)\s*(秒|分)", r"快进\1\2", s)
+    s = s.replace("签下一个", "切下一个").replace("调整倍数", "调整倍速")
     return s
 
 
@@ -1630,11 +2271,11 @@ def _append_voice_log(line: str) -> None:
 
 class AsrEngine:
     """
-    Industrial Non-Autoregressive Mandarin Speech Engine:
-    - Primary: Alibaba Tongyi SenseVoiceSmall (400,000h Mandarin SOTA, 0% autoregressive prompt/subtitle hallucinations,
-      native <|nospeech|>/<|BGM|> event filtering, 0 MB GPU VRAM so RTX 4070S stays 100% dedicated to 90Hz VR rendering);
-    - Pre-ASR Stage: WASAPI Speaker Loopback Acoustic Echo Cancellation (AEC) + Near-Field SNR Gate so movie/Bilibili
-      audio playing out of CV10 temple speakers never false-triggers '小艺'!
+    Upgraded Low-Latency GPU VR Speech Recognition Engine (v2 Full-Duplex):
+    - Priority 1 (default): faster-whisper-large-v3-turbo on RTX 4070 SUPER CUDA FP16 (~1.8GB VRAM, ~140-190ms!)
+      with VR domain initial_prompt + anti-repetition guards + Silero VAD / sherpa-onnx KWS gating (0 hallucinations);
+    - Priority 2 (0-VRAM / HVR_ASR_BACKEND=funasr_nano): Alibaba Fun-ASR-Nano-2512 INT8 ONNX (CPU-8t, 0 VRAM, hotwords);
+    - Priority 3: Alibaba SenseVoiceSmall (lazy-imported FunASR CPU fallback, 0 VRAM).
     """
 
     def __init__(self) -> None:
@@ -1645,17 +2286,149 @@ class AsrEngine:
         self.compute_type = "unknown"
         self.model_name = "unknown"
         self.load_ms = 0.0
+        self.funasr_nano_model = None
         self.sensevoice_model = None
         self.whisper_model = None
         self.error: str | None = None
+        self._ctx_lock = threading.Lock()
+        self._dynamic_title = ""
+        self._dynamic_keywords = ""
+
+    def set_dynamic_context(self, title: str = "", keywords: str = "") -> None:
+        clean_t = re.sub(r"[\r\n\t]+", " ", (title or "")).strip()[:40]
+        clean_k = re.sub(r"[\r\n\t]+", " ", (keywords or "")).strip()[:32]
+        with self._ctx_lock:
+            self._dynamic_title = clean_t
+            self._dynamic_keywords = clean_k
+
+    def build_effective_initial_prompt(self) -> str:
+        """Keep Whisper initial_prompt concise (<=140 chars) while injecting live video/page title for domain accuracy."""
+        with self._ctx_lock:
+            t = self._dynamic_title
+            k = self._dynamic_keywords
+        prompt = DOMAIN_INITIAL_PROMPT
+        if t:
+            prompt += f"当前内容：{t}。"
+        if k:
+            prompt += f"关键词：{k}。"
+        return prompt[:145]
+
+    def transcribe_for_live_subtitle(self, audio_16k: np.ndarray) -> dict:
+        """
+        Auto-language movie/video dialogue transcription for Real-Time Live Subtitles.
+        Applies strong clean digital AGC (up to 45x) for soft binaural VR audio at lower Windows volume,
+        and yields priority immediately if foreground user speech ASR holds `self.lock`.
+        """
+        if not self.ready or audio_16k.size < 5600:
+            return {"ok": False}
+
+        hp = highpass_speech_band_16k(audio_16k)
+        peak = float(np.max(np.abs(hp))) if hp.size else 0.0
+        rms = float(np.sqrt(np.mean(hp * hp))) if hp.size else 0.0
+        if peak < 0.0006 or rms < 0.00025:
+            return {"ok": True, "text": "", "language": ""}
+
+        target_gain = min(45.0, max(1.0, 0.085 / max(rms, 0.0008)))
+        clean_16k = (np.tanh(hp * target_gain) * 0.88).astype(np.float32)
+
+        if not self.lock.acquire(timeout=0.05):
+            return {"ok": False, "yielded": True}
+        try:
+            if self.backend_kind == "whisper" and self.whisper_model is not None:
+                segments, info = self.whisper_model.transcribe(
+                    clean_16k,
+                    language=None,  # auto-detect foreign speech (ja / en / ko / zh ...)
+                    beam_size=1,
+                    temperature=0.0,
+                    repetition_penalty=1.15,
+                    no_repeat_ngram_size=3,
+                    no_speech_threshold=0.62,
+                    log_prob_threshold=-1.0,
+                    without_timestamps=True,
+                    condition_on_previous_text=False,
+                    vad_filter=False,
+                )
+                text = " ".join(seg.text.strip() for seg in segments if seg.text.strip()).strip()
+                lang = str(getattr(info, "language", "") or "").strip().lower()
+            elif self.backend_kind == "funasr_nano" and self.funasr_nano_model is not None:
+                text = SENSEVOICE_TAG_REGEX.sub("", self.funasr_nano_model.transcribe(clean_16k)).strip()
+                lang = "auto"
+            else:
+                return {"ok": False}
+        finally:
+            self.lock.release()
+
+        for bad in HALLUCINATION_PHRASES:
+            if text == bad or (len(text) <= len(bad) + 4 and bad.lower() in text.lower()):
+                text = ""
+                break
+        return {"ok": True, "text": text, "language": lang}
 
     def load(self) -> None:
         t0 = time.perf_counter()
-        sv_path = resolve_local_sensevoice_model()
+        prefer_backend = os.environ.get("HVR_ASR_BACKEND", "auto").strip().lower()
 
-        if HAS_FUNASR and sv_path:
+        # Priority 1: faster-whisper-large-v3-turbo (CUDA FP16, ~150ms, gated by Silero VAD + KWS)
+        if HAS_FASTER_WHISPER and prefer_backend in ("auto", "whisper", "cuda"):
             try:
-                self.sensevoice_model = FunAsrAutoModel(
+                model_path, friendly = resolve_local_whisper_model()
+                self.whisper_model = WhisperModel(
+                    model_path,
+                    device="cuda",
+                    compute_type="float16",
+                    local_files_only=Path(model_path).exists(),
+                )
+                self.device = "cuda (RTX 4070S)"
+                self.compute_type = "float16"
+                warm_audio = np.zeros(8000, dtype=np.float32)
+                segs, _ = self.whisper_model.transcribe(warm_audio, beam_size=1, vad_filter=False)
+                for _ in segs:
+                    pass
+                self.model_name = friendly
+                self.backend_kind = "whisper"
+                self.load_ms = (time.perf_counter() - t0) * 1000.0
+                self.ready = True
+                sys.stdout.write(
+                    f"[HVR-ASR] Ready: {self.model_name} ({self.device}, {self.compute_type}) "
+                    f"loaded+warmed in {self.load_ms:.0f} ms\n"
+                )
+                sys.stdout.flush()
+                return
+            except Exception as wh_err:
+                sys.stderr.write(f"[HVR-ASR] faster-whisper CUDA load failed ({wh_err}), trying Fun-ASR-Nano...\n")
+
+        # Priority 2: Fun-ASR-Nano-2512 INT8 ONNX (CPU-8t, 0 VRAM, native hotwords + Qwen3-0.6B)
+        if HAS_FULL_DUPLEX_ENGINE and FunAsrNanoOnnxWrapper is not None and resolve_hvr_model_paths is not None:
+            model_paths = resolve_hvr_model_paths()
+            nano_dir = model_paths.get("funasr_nano_dir")
+            if nano_dir is not None:
+                try:
+                    self.funasr_nano_model = FunAsrNanoOnnxWrapper(
+                        nano_dir,
+                        hotwords=VR_HOTWORDS_LIST,
+                        prefer_cuda=False,
+                    )
+                    self.backend_kind = "funasr_nano"
+                    self.model_name = self.funasr_nano_model.model_name
+                    self.device = self.funasr_nano_model.device
+                    self.compute_type = self.funasr_nano_model.compute_type
+                    self.load_ms = (time.perf_counter() - t0) * 1000.0
+                    self.ready = True
+                    sys.stdout.write(
+                        f"[HVR-ASR] Ready: {self.model_name} ({self.device}, {self.compute_type}, "
+                        f"{len(VR_HOTWORDS_LIST)} hotwords) loaded+warmed in {self.load_ms:.0f} ms\n"
+                    )
+                    sys.stdout.flush()
+                    return
+                except Exception as nano_err:
+                    sys.stderr.write(f"[HVR-ASR] Fun-ASR-Nano load failed ({nano_err}), trying SenseVoice fallback...\n")
+
+        # Priority 3: Lazy-loaded SenseVoiceSmall (CPU 0-VRAM fallback)
+        sv_path = resolve_local_sensevoice_model()
+        if sv_path:
+            try:
+                from funasr import AutoModel as _FunAsrAutoModel
+                self.sensevoice_model = _FunAsrAutoModel(
                     model=sv_path,
                     trust_remote_code=False,
                     disable_update=True,
@@ -1679,41 +2452,9 @@ class AsrEngine:
                 sys.stdout.flush()
                 return
             except Exception as sv_err:
-                sys.stderr.write(f"[HVR-ASR] SenseVoiceSmall load failed ({sv_err}), falling back to Whisper...\n")
+                sys.stderr.write(f"[HVR-ASR] SenseVoiceSmall load failed: {sv_err}\n")
 
-        if not HAS_FASTER_WHISPER:
-            raise RuntimeError("Neither SenseVoiceSmall nor faster-whisper could be loaded")
-
-        model_path, friendly = resolve_local_whisper_model()
-        self.model_name = friendly
-        self.backend_kind = "whisper"
-        try:
-            self.whisper_model = WhisperModel(
-                model_path,
-                device="cuda",
-                compute_type="float16",
-                local_files_only=Path(model_path).exists(),
-            )
-            self.device = "cuda"
-            self.compute_type = "float16"
-        except Exception:
-            self.whisper_model = WhisperModel(
-                model_path,
-                device="cpu",
-                compute_type="int8",
-                cpu_threads=6,
-                local_files_only=Path(model_path).exists(),
-            )
-            self.device = "cpu"
-            self.compute_type = "int8"
-
-        warm_audio = np.zeros(8000, dtype=np.float32)
-        segs, _ = self.whisper_model.transcribe(warm_audio, beam_size=1, vad_filter=False)
-        for _ in segs:
-            pass
-
-        self.load_ms = (time.perf_counter() - t0) * 1000.0
-        self.ready = True
+        raise RuntimeError("No ASR backend (Fun-ASR-Nano / faster-whisper / SenseVoiceSmall) could be loaded")
 
     def transcribe(
         self,
@@ -1721,6 +2462,7 @@ class AsrEngine:
         lang_hint: str | None = None,
         is_wake_probe: bool = False,
         speaker_ref_16k: np.ndarray | None = None,
+        pre_cleaned: bool = False,
     ) -> dict:
         if not self.ready:
             return {"ok": False, "error": "ASR model not ready"}
@@ -1731,18 +2473,23 @@ class AsrEngine:
         dur_sec = audio_16k.size / 16000.0
 
         # Stage 0: WASAPI Speaker Loopback Acoustic Echo Cancellation & Speaker-Leak Rejection Gate
-        ref_buf = (
-            speaker_ref_16k
-            if speaker_ref_16k is not None
-            else SPEAKER_MONITOR.get_recent_reference_16k(dur_sec + 0.50)
-        )
-        aec_16k, raw_mic_rms, ref_rms, residual_rms, echo_coh = cancel_speaker_echo_16k(audio_16k, ref_buf)
+        if pre_cleaned:
+            aec_16k = audio_16k
+            raw_mic_rms = float(np.sqrt(np.mean(audio_16k * audio_16k)))
+            ref_rms = 0.0
+            residual_rms = raw_mic_rms
+            echo_coh = 0.0
+        else:
+            ref_buf = (
+                speaker_ref_16k
+                if speaker_ref_16k is not None
+                else SPEAKER_MONITOR.get_recent_reference_16k(dur_sec + 0.50)
+            )
+            aec_16k, raw_mic_rms, ref_rms, residual_rms, echo_coh = cancel_speaker_echo_16k(audio_16k, ref_buf)
 
         if is_wake_probe:
-            # 1) Minimum near-field speech RMS required for hands-free background wake
             if raw_mic_rms < 0.0065 or residual_rms < 0.0055:
                 return {"ok": True, "text": "", "empty": True, "latency_ms": 0.2, "device": self.device}
-            # 2) When speakers are playing a video/BGM (ref_rms >= 0.008), reject pure speaker acoustic leakage!
             if ref_rms >= 0.0080:
                 if (echo_coh >= 0.36 and residual_rms < 0.0145) or (raw_mic_rms < 0.0140 and ref_rms >= 0.0140):
                     return {
@@ -1763,7 +2510,31 @@ class AsrEngine:
         t0 = time.perf_counter()
         text = ""
 
-        if self.backend_kind == "sensevoice" and self.sensevoice_model is not None:
+        if self.backend_kind == "funasr_nano" and self.funasr_nano_model is not None:
+            with self.lock:
+                raw_out = self.funasr_nano_model.transcribe(clean_16k)
+            stripped = SENSEVOICE_TAG_REGEX.sub("", raw_out).strip()
+            bare_chars = stripped.strip("，。！？、,.!?：: ")
+            if len(bare_chars) == 1 and bare_chars in NON_SPEECH_SINGLE_CHARS and (is_wake_probe or raw_mic_rms < 0.015):
+                stripped = ""
+            text = stripped
+        elif self.backend_kind == "whisper" and self.whisper_model is not None:
+            eff_prompt = self.build_effective_initial_prompt()
+            with self.lock:
+                segments, _ = self.whisper_model.transcribe(
+                    clean_16k,
+                    language=lang_hint if lang_hint else "zh",
+                    beam_size=2,
+                    temperature=0.0,
+                    repetition_penalty=1.15,
+                    no_repeat_ngram_size=3,
+                    without_timestamps=True,
+                    condition_on_previous_text=False,
+                    initial_prompt=eff_prompt,
+                    vad_filter=not pre_cleaned,
+                )
+                text = " ".join(seg.text.strip() for seg in segments if seg.text.strip()).strip()
+        elif self.backend_kind == "sensevoice" and self.sensevoice_model is not None:
             with self.lock:
                 res_list = self.sensevoice_model.generate(
                     input=clean_16k,
@@ -1786,18 +2557,6 @@ class AsrEngine:
             if len(bare_chars) == 1 and bare_chars in NON_SPEECH_SINGLE_CHARS and (is_wake_probe or raw_mic_rms < 0.015):
                 stripped = ""
             text = stripped
-        elif self.whisper_model is not None:
-            with self.lock:
-                segments, _ = self.whisper_model.transcribe(
-                    clean_16k,
-                    language=lang_hint if lang_hint else "zh",
-                    beam_size=4,
-                    temperature=0.0,
-                    without_timestamps=True,
-                    condition_on_previous_text=False,
-                    vad_filter=True,
-                )
-                text = " ".join(seg.text.strip() for seg in segments if seg.text.strip()).strip()
 
         dt_ms = (time.perf_counter() - t0) * 1000.0
 
@@ -1838,6 +2597,9 @@ SPEAKER_MONITOR = SpeakerLoopbackMonitor()
 ENGINE = AsrEngine()
 TTS_ENGINE = TtsEngine()
 AI_ASSISTANT = CloudAiAssistant(TTS_ENGINE)
+KWS_VAD: KwsVadPipeline | None = None
+WS_SERVER: FullDuplexWsServer | None = None
+WS_PORT_ACTIVE = 17891
 SERVER_REF: ThreadingHTTPServer | None = None
 
 
@@ -1872,19 +2634,38 @@ class AsrRequestHandler(BaseHTTPRequestHandler):
                     "ai_vision_configured": ep["vision_configured"],
                     "ai_vision_model": ep["vision_model"],
                     "tts_enabled": ep["tts_enabled"],
+                    "tts_provider": ep["tts_provider"],
+                    "tts_speaker_id": ep["tts_speaker_id"],
                     "tts_voice": ep["tts_voice"],
+                    "local_tts_ready": TTS_ENGINE.local_tts_ready,
+                    "local_tts_backend": TTS_ENGINE.local_tts_backend,
+                    "local_tts_device": TTS_ENGINE.local_tts_device,
                     "edge_tts_available": HAS_EDGE_TTS,
                     "always_on_wake_enabled": ep["always_on_wake_enabled"],
                     "asr_backend": ENGINE.backend_kind,
                     "aec_loopback_active": SPEAKER_MONITOR.active,
+                    "aec_active_device": SPEAKER_MONITOR.active_device_name,
+                    "aec_recent_rms": round(float(SPEAKER_MONITOR.recent_peak_rms), 5),
+                    "full_duplex_ws": bool(WS_SERVER is not None and WS_SERVER.running),
+                    "ws_port": WS_PORT_ACTIVE,
+                    "kws_ready": bool(KWS_VAD is not None and KWS_VAD.kws_ready),
+                    "vad_ready": bool(KWS_VAD is not None and KWS_VAD.vad_ready),
+                    "aec_mode": "realtime_nlms",
+                    "live_subtitles_supported": True,
+                    "user_profile_count": len(AI_ASSISTANT.profile_store.get_all()),
                 },
             )
+            return
+        if self.path.startswith("/user_profile"):
+            self._send_json(200, {"ok": True, "preferences": AI_ASSISTANT.profile_store.get_all()})
             return
         self._send_json(404, {"ok": False, "error": "Not found"})
 
     def do_POST(self) -> None:
         if self.path.startswith("/shutdown"):
             self._send_json(200, {"ok": True, "shutting_down": True})
+            if WS_SERVER is not None:
+                WS_SERVER.stop()
             if SERVER_REF is not None:
                 threading.Thread(target=SERVER_REF.shutdown, daemon=True).start()
             return
@@ -1909,6 +2690,43 @@ class AsrRequestHandler(BaseHTTPRequestHandler):
         if self.path.startswith("/assistant/clear_memory"):
             AI_ASSISTANT.clear_history()
             self._send_json(200, {"ok": True, "cleared": True})
+            return
+
+        if self.path.startswith("/assistant/record_action"):
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                req_data = json.loads(self.rfile.read(length).decode("utf-8")) if length > 0 else {}
+                AI_ASSISTANT.record_local_action(str(req_data.get("summary", "") or ""))
+                self._send_json(200, {"ok": True})
+            except Exception as ex:
+                self._send_json(500, {"ok": False, "error": str(ex)})
+            return
+
+        if self.path.startswith("/asr_context"):
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                req_data = json.loads(self.rfile.read(length).decode("utf-8")) if length > 0 else {}
+                ENGINE.set_dynamic_context(
+                    str(req_data.get("title", "") or ""),
+                    str(req_data.get("keywords", "") or ""),
+                )
+                self._send_json(200, {"ok": True, "prompt": ENGINE.build_effective_initial_prompt()})
+            except Exception as ex:
+                self._send_json(500, {"ok": False, "error": str(ex)})
+            return
+
+        if self.path.startswith("/user_profile"):
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                req_data = json.loads(self.rfile.read(length).decode("utf-8")) if length > 0 else {}
+                op = str(req_data.get("op", "set") or "set").strip().lower()
+                if op == "forget":
+                    AI_ASSISTANT.profile_store.forget_preference(str(req_data.get("key", "")))
+                else:
+                    AI_ASSISTANT.profile_store.set_preference(str(req_data.get("key", "")), str(req_data.get("value", "")))
+                self._send_json(200, {"ok": True, "preferences": AI_ASSISTANT.profile_store.get_all()})
+            except Exception as ex:
+                self._send_json(500, {"ok": False, "error": str(ex)})
             return
 
         if self.path.startswith("/assistant"):
@@ -1936,8 +2754,20 @@ class AsrRequestHandler(BaseHTTPRequestHandler):
                 text = str(req_data.get("text", "") or "").strip()
                 voice = str(req_data.get("voice", "") or ep["tts_voice"])
                 rate = str(req_data.get("rate", "") or ep["tts_rate"])
+                provider = str(req_data.get("provider", "") or ep["tts_provider"])
+                speaker_id = int(req_data.get("speaker_id", ep["tts_speaker_id"]))
+                speed = float(req_data.get("speed", ep["tts_speed"]))
+                scene_mode = str(req_data.get("scene_mode", "normal") or "normal")
                 t0 = time.perf_counter()
-                wav_bytes, backend = TTS_ENGINE.synthesize_wav(text, voice=voice, rate=rate)
+                wav_bytes, backend = TTS_ENGINE.synthesize_wav(
+                    text,
+                    voice=voice,
+                    rate=rate,
+                    provider=provider,
+                    speaker_id=speaker_id,
+                    speed=speed,
+                    scene_mode=scene_mode,
+                )
                 dt_ms = (time.perf_counter() - t0) * 1000.0
                 self._send_json(
                     200,
@@ -1965,18 +2795,18 @@ def is_already_running(host: str, port: int) -> bool:
         with _open_local_no_proxy(f"http://{host}:{port}/health", timeout=0.6) as resp:
             if resp.status == 200:
                 data = json.loads(resp.read().decode("utf-8"))
-                return bool(data.get("ok")) and ("asr_backend" in data)
+                return bool(data.get("ok")) and ("aec_active_device" in data) and ("live_subtitles_supported" in data)
     except Exception:
         pass
     return False
 
 
 def stop_stale_daemon_if_needed(host: str, port: int) -> None:
-    """If an older pre-SenseVoice daemon is bound on 17890 without 'asr_backend', ask it to /shutdown cleanly."""
+    """If an older daemon without v3.1 AGC live-subtitle loopback is bound on 17890, ask it to /shutdown cleanly."""
     try:
         with _open_local_no_proxy(f"http://{host}:{port}/health", timeout=0.5) as resp:
             data = json.loads(resp.read().decode("utf-8"))
-            if data.get("ok") and ("asr_backend" not in data):
+            if data.get("ok") and (("aec_active_device" not in data) or ("live_subtitles_supported" not in data)):
                 req = urllib.request.Request(f"http://{host}:{port}/shutdown", data=b"{}", method="POST")
                 _open_local_no_proxy(req, timeout=0.8).read()
                 time.sleep(0.35)
@@ -1985,15 +2815,17 @@ def stop_stale_daemon_if_needed(host: str, port: int) -> None:
 
 
 def main() -> int:
-    global SERVER_REF
-    parser = argparse.ArgumentParser(description="HVR Glasses SenseVoice + WASAPI AEC + Cloud AI Agent + Neural TTS Daemon")
+    global SERVER_REF, KWS_VAD, WS_SERVER, WS_PORT_ACTIVE
+    parser = argparse.ArgumentParser(description="HVR Glasses Full-Duplex KWS/VAD + Fun-ASR-Nano GPU + Real-Time AEC + Streaming TTS Daemon")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=17890)
+    parser.add_argument("--ws-port", type=int, default=17891)
     args = parser.parse_args()
+    WS_PORT_ACTIVE = args.ws_port
 
     stop_stale_daemon_if_needed(args.host, args.port)
     if is_already_running(args.host, args.port):
-        sys.stdout.write(f"[HVR-AI] Daemon already active at http://{args.host}:{args.port}\n")
+        sys.stdout.write(f"[HVR-AI] Full-duplex daemon already active at http://{args.host}:{args.port} (ws:{args.ws_port})\n")
         return 0
 
     try:
@@ -2005,10 +2837,31 @@ def main() -> int:
         return 1
 
     def _loader():
+        global KWS_VAD, WS_SERVER
         try:
             ensure_glasses_audio_endpoints_optimal()
             SPEAKER_MONITOR.start()
+            if HAS_FULL_DUPLEX_ENGINE and KwsVadPipeline is not None and resolve_hvr_model_paths is not None:
+                mpaths = resolve_hvr_model_paths()
+                KWS_VAD = KwsVadPipeline(mpaths.get("silero_vad"), mpaths.get("kws_dir"))
+                sys.stdout.write(
+                    f"[HVR-FD] KWS/VAD ready: kws={KWS_VAD.kws_ready}, vad={KWS_VAD.vad_ready}\n"
+                )
+                sys.stdout.flush()
             ENGINE.load()
+            TTS_ENGINE.load_local_tts()
+            if HAS_FULL_DUPLEX_ENGINE and FullDuplexWsServer is not None and KWS_VAD is not None:
+                WS_SERVER = FullDuplexWsServer(
+                    host=args.host,
+                    ws_port=args.ws_port,
+                    asr_engine=ENGINE,
+                    tts_engine=TTS_ENGINE,
+                    ai_assistant=AI_ASSISTANT,
+                    kws_vad=KWS_VAD,
+                    speaker_monitor=SPEAKER_MONITOR,
+                    log_fn=_append_voice_log,
+                )
+                WS_SERVER.start()
         except Exception as e:
             ENGINE.error = str(e)
             sys.stderr.write(f"[HVR-ASR] Fatal load error: {e}\n")
@@ -2019,6 +2872,8 @@ def main() -> int:
     except KeyboardInterrupt:
         pass
     finally:
+        if WS_SERVER is not None:
+            WS_SERVER.stop()
         SERVER_REF.server_close()
     return 0
 

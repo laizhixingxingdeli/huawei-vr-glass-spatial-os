@@ -138,10 +138,20 @@ namespace HvrGlass.Input
         private float _hpPrevX;
         private float _hpPrevY;
 
-        /// <summary>当眼镜扬声器正在播报 TTS 或唤醒提示音时置 true，抑制自身回声误触发唤醒</summary>
+        /// <summary>当眼镜扬声器正在播报 TTS 或唤醒提示音时置 true，抑制旧版离线 RMS 唤醒误触发</summary>
         public bool SuppressStandbyWakeCapture { get; set; }
 
+        /// <summary>
+        /// 启用真全双工流式推流模式：持续通过 OnRawPcm16Chunk 每 50ms 推送 16kHz 单声道 PCM16 帧给守护进程
+        /// （即使在 Speaking / Thinking 期间也不断流，由后端实时 AEC + Silero VAD + KWS 负责唤醒与随时插话打断）。
+        /// </summary>
+        public bool FullDuplexStreamingMode { get; set; }
+
+        /// <summary>实时驱动 HUD 声纹包络（即使在全双工后端控麦聆听态下也平滑跳动）</summary>
+        public bool UpdateLiveLevelInStandby { get; set; }
+
         public bool IsRecording { get; private set; }
+        public bool IsHardwareStreamOpen => _hWaveIn != IntPtr.Zero;
         public bool IsStandbyListening => _standbyEnabled && !IsRecording && _hWaveIn != IntPtr.Zero;
         public bool IsGlassesHardwareMic { get; private set; }
         public string ActiveDeviceName { get; private set; } = "未打开麦克风";
@@ -149,6 +159,7 @@ namespace HvrGlass.Input
 
         public event Action<byte[], float> OnUtteranceFinished;
         public event Action<byte[], float> OnWakeCandidateUtterance;
+        public event Action<byte[], int> OnRawPcm16Chunk;
         public event Action<string> OnCancelledOrError;
 
         public static uint DiscoverBestMicDevice(out string friendlyLabel, out bool isHuaweiGlassesMic)
@@ -207,6 +218,11 @@ namespace HvrGlass.Input
 #else
             return 0u;
 #endif
+        }
+
+        public bool EnsureStreamingOpen(out string errorMessage)
+        {
+            return EnsureHardwareStreamOpen(out errorMessage);
         }
 
         public bool SetStandbyWakeEnabled(bool enabled, out string errorMessage)
@@ -298,11 +314,11 @@ namespace HvrGlass.Input
                 int recordedBytes = (int)hdr.dwBytesRecorded;
                 if (recordedBytes >= 2)
                 {
-                    if (IsRecording)
+                    if (IsRecording && !FullDuplexStreamingMode)
                     {
                         ConsumeForegroundPcmChunk(_rawBuffers[i], recordedBytes);
                     }
-                    else if (_standbyEnabled)
+                    else if (_standbyEnabled || FullDuplexStreamingMode)
                     {
                         ConsumeStandbyPcmChunk(_rawBuffers[i], recordedBytes);
                     }
@@ -314,7 +330,7 @@ namespace HvrGlass.Input
                 waveInAddBuffer(_hWaveIn, pHdr, hdrSize);
             }
 
-            if (IsRecording)
+            if (IsRecording && !FullDuplexStreamingMode)
             {
                 if (_hasDetectedSpeech && _trailingSilenceSeconds >= AutoSubmitSilenceSeconds && _capturedCount >= SampleRateHz / 4)
                 {
@@ -346,7 +362,7 @@ namespace HvrGlass.Input
                     Cancel("未听到说话声，请靠近眼镜下方麦克风再试");
                 }
             }
-            else if (_standbyEnabled && _standbyBurstCapturing)
+            else if (!FullDuplexStreamingMode && _standbyEnabled && _standbyBurstCapturing)
             {
                 if (SuppressStandbyWakeCapture)
                 {
@@ -590,6 +606,9 @@ namespace HvrGlass.Input
             int frames = byteCount / stepBytes;
             if (frames <= 0) return;
 
+            bool emitRaw = OnRawPcm16Chunk != null;
+            byte[] monoPcmOut = emitRaw ? new byte[frames * 2] : null;
+
             EnsureCaptureBufferAllocated();
             double sumSqSpeechBand = 0.0;
             for (int f = 0; f < frames; f++)
@@ -603,7 +622,13 @@ namespace HvrGlass.Input
                     mono = (short)((s0 + s1) / 2);
                 }
 
-                if (_standbyBurstCapturing && _capturedCount < _capturedMonoSamples.Length)
+                if (monoPcmOut != null)
+                {
+                    monoPcmOut[f * 2] = (byte)(mono & 0xFF);
+                    monoPcmOut[f * 2 + 1] = (byte)((mono >> 8) & 0xFF);
+                }
+
+                if (!FullDuplexStreamingMode && _standbyBurstCapturing && _capturedCount < _capturedMonoSamples.Length)
                 {
                     _capturedMonoSamples[_capturedCount++] = mono;
                 }
@@ -616,6 +641,24 @@ namespace HvrGlass.Input
                 sumSqSpeechBand += (double)hp * hp;
             }
 
+            float rms = Mathf.Sqrt((float)(sumSqSpeechBand / frames));
+            if (FullDuplexStreamingMode || UpdateLiveLevelInStandby)
+            {
+                float visualLevel = Mathf.Clamp01(rms * 18.0f);
+                CurrentLevel01 = Mathf.Lerp(CurrentLevel01, visualLevel, 0.48f);
+            }
+
+            if (monoPcmOut != null)
+            {
+                OnRawPcm16Chunk?.Invoke(monoPcmOut, monoPcmOut.Length);
+            }
+
+            if (FullDuplexStreamingMode)
+            {
+                ResetStandbyBurst();
+                return;
+            }
+
             if (SuppressStandbyWakeCapture)
             {
                 ResetStandbyBurst();
@@ -623,7 +666,6 @@ namespace HvrGlass.Input
             }
 
             float chunkSec = frames / (float)SampleRateHz;
-            float rms = Mathf.Sqrt((float)(sumSqSpeechBand / frames));
 
             // 连续自适应追踪稳态底噪（含眼镜扬声器看视频时的持续微弱漏音），避免看片时 _ambientNoiseFloor 锁死在静音值导致 24/7 连续误触发！
             if (rms < _ambientNoiseFloor)
