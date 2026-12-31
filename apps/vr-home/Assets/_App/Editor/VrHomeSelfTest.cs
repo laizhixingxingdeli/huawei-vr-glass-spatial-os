@@ -424,12 +424,90 @@ namespace HvrApps.VrHome.Editor
             AssertEqual(HvrVoiceIntentKind.OpenLocalPlayer, HvrVoiceIntentParser.Parse("打开视频播放器").Kind,
                 "'打开视频播放器' maps deterministically to OpenLocalPlayer");
 
-            // 验证眼镜扬声器 PCM16 WAV 解析器与正向 JPEG 纹理采样器
+            // 验证眼镜扬声器 PCM16 WAV 解析器与流式 PCM2 二进制帧协议 + 实测日志同音字纠错
             AssertTrue(HvrGlassesSpeakerPlayer.TryParsePcm16Wav(
                 wav, out byte[] parsedPcm, out short[] parsedMono, out ushort ch, out int sr),
                 "HvrGlassesSpeakerPlayer parses PCM16 RIFF WAV");
             AssertTrue(ch == 1 && sr == 16000 && parsedMono.Length > 100 && parsedPcm.Length == parsedMono.Length * 2,
                 "Parsed WAV sample rate & mono envelope buffer match");
+
+            byte[] pcm2Frame = new byte[HvrVoiceStreamProtocol.Pcm2HeaderBytes + 64];
+            Encoding.ASCII.GetBytes("PCM2", 0, 4, pcm2Frame, 0);
+            Buffer.BlockCopy(BitConverter.GetBytes(7), 0, pcm2Frame, 4, 4);
+            Buffer.BlockCopy(BitConverter.GetBytes(24000), 0, pcm2Frame, 8, 4);
+            AssertTrue(
+                HvrVoiceStreamProtocol.TryParsePcm2BinaryFrame(
+                    pcm2Frame, pcm2Frame.Length, out int fSid, out int fRate, out int fOff, out int fCnt) &&
+                fSid == 7 && fRate == 24000 && fOff == 12 && fCnt == 64,
+                "HvrVoiceStreamProtocol parses binary PCM2 full-duplex streaming audio frame");
+
+            short[] decodedChunk = HvrGlassesSpeakerPlayer.DecodeMonoPcm16Samples(pcm2Frame, fOff, fCnt);
+            AssertEqual(32, decodedChunk.Length, "HvrGlassesSpeakerPlayer.DecodeMonoPcm16Samples decodes 64B -> 32 samples");
+
+            AssertEqual("我感觉现在有点重影", HvrVoiceIntentParser.NormalizeAsrHomophones("我感觉现在有点重劲"),
+                "NormalizeAsrHomophones fixes '有点重劲' -> '有点重影'");
+            AssertEqual("调整瞳距", HvrVoiceIntentParser.NormalizeAsrHomophones("调整从具"),
+                "NormalizeAsrHomophones fixes '调整从具' -> '调整瞳距'");
+            AssertEqual("汇聚角是什么", HvrVoiceIntentParser.NormalizeAsrHomophones("会聚脚是什么"),
+                "NormalizeAsrHomophones fixes '会聚脚' -> '汇聚角'");
+            AssertEqual("我要看近物", HvrVoiceIntentParser.NormalizeAsrHomophones("我要看劲舞"),
+                "NormalizeAsrHomophones fixes '看劲舞' -> '看近物'");
+            AssertEqual("采样率拉满", HvrVoiceIntentParser.NormalizeAsrHomophones("强力拉满"),
+                "NormalizeAsrHomophones fixes '强力拉满' -> '采样率拉满'");
+            AssertEqual("小艺小艺", HvrVoiceIntentParser.NormalizeAsrHomophones("响音响一"),
+                "NormalizeAsrHomophones fixes '响音响一' -> '小艺小艺'");
+
+            // 8. 交互情商（退下休眠）、主动隐式视觉指代、实时 AI 同声字幕开关与深度浏览器语音控网页验证
+            bool rDismiss = HvrVoiceIntentParser.ShouldRouteToAiAssistant(
+                "不用了，下去吧。", true, HvrPassthroughMode.Off,
+                out HvrVoiceIntent fiDismiss, out _, out _);
+            AssertTrue(!rDismiss && fiDismiss.Kind == HvrVoiceIntentKind.DismissAssistant,
+                "'不用了，下去吧。' routes to <1ms local DismissAssistant instead of cloud LLM");
+
+            bool rLiveSubOn = HvrVoiceIntentParser.ShouldRouteToAiAssistant(
+                "开启实时翻译字幕", true, HvrPassthroughMode.Off,
+                out HvrVoiceIntent fiLiveOn, out HvrAiVisualSource vsLiveOn, out _);
+            AssertTrue(!rLiveSubOn && fiLiveOn.Kind == HvrVoiceIntentKind.LiveSubtitlesOn && vsLiveOn == HvrAiVisualSource.None,
+                "'开启实时翻译字幕' toggles LiveSubtitlesOn locally instead of triggering single-frame vision translate");
+
+            HvrVoiceIntent liveOff = HvrVoiceIntentParser.Parse("关掉同声字幕", true);
+            AssertEqual(HvrVoiceIntentKind.LiveSubtitlesOff, liveOff.Kind, "'关掉同声字幕' maps to LiveSubtitlesOff");
+            bool rBilingual = HvrVoiceIntentParser.ShouldRouteToAiAssistant(
+                "开启双语字幕", true, HvrPassthroughMode.Off,
+                out HvrVoiceIntent fiBil, out _, out _);
+            AssertTrue(!rBilingual && fiBil.Kind == HvrVoiceIntentKind.LiveSubtitlesOn,
+                "'开启双语字幕' maps directly to <1ms LiveSubtitlesOn");
+            AssertEqual(HvrVoiceIntentKind.LiveSubtitlesPinOn, HvrVoiceIntentParser.Parse("双语字幕长柱显示", true).Kind,
+                "Homophone '双语字幕长柱显示' maps to LiveSubtitlesPinOn");
+            HvrVoiceIntent seekHom = HvrVoiceIntentParser.Parse("再会计一分钟", false);
+            AssertTrue(seekHom.Kind == HvrVoiceIntentKind.SeekForward && Mathf.Abs(seekHom.FloatArgument - 60f) < 0.1f,
+                "Homophone '再会计一分钟' maps to SeekForward(60s)");
+            HvrVoiceIntent seekHom2 = HvrVoiceIntentParser.Parse("快点三分钟", false);
+            AssertTrue(seekHom2.Kind == HvrVoiceIntentKind.SeekForward && Mathf.Abs(seekHom2.FloatArgument - 180f) < 0.1f,
+                "Homophone '快点三分钟' maps to SeekForward(180s)");
+            AssertEqual(HvrVoiceIntentKind.SingleEyeOff, HvrVoiceIntentParser.Parse("切回3D", false).Kind,
+                "'切回3D' maps to SingleEyeOff");
+
+            bool rImplicitVisual = HvrVoiceIntentParser.ShouldRouteToAiAssistant(
+                "这个演员穿的什么衣服，怎么这么糊", true, HvrPassthroughMode.Off,
+                out _, out HvrAiVisualSource vsImplicit, out _);
+            AssertTrue(rImplicitVisual && vsImplicit == HvrAiVisualSource.ActiveScreen,
+                "Implicit visual reference ('这个演员/怎么这么糊') auto-attaches ActiveScreen screenshot");
+
+            HvrVoiceIntent clickCard = HvrVoiceIntentParser.Parse("点开第3个视频", true);
+            AssertTrue(clickCard.Kind == HvrVoiceIntentKind.BrowserClickVideoIndex && Mathf.Abs(clickCard.FloatArgument - 3f) < 0.01f,
+                "'点开第3个视频' maps to BrowserClickVideoIndex(3)");
+            HvrVoiceIntent clickCardCn = HvrVoiceIntentParser.Parse("打开第二个视频", true);
+            AssertTrue(clickCardCn.Kind == HvrVoiceIntentKind.BrowserClickVideoIndex && Mathf.Abs(clickCardCn.FloatArgument - 2f) < 0.01f,
+                "'打开第二个视频' maps to BrowserClickVideoIndex(2)");
+            AssertEqual(HvrVoiceIntentKind.BrowserDanmakuOff, HvrVoiceIntentParser.Parse("关掉弹木", true).Kind,
+                "Homophone '关掉弹木' normalizes and maps to BrowserDanmakuOff");
+            AssertEqual(HvrVoiceIntentKind.BrowserDanmakuOn, HvrVoiceIntentParser.Parse("打开弹幕", true).Kind,
+                "'打开弹幕' maps to BrowserDanmakuOn");
+            AssertEqual(HvrVoiceIntentKind.BrowserHighestQuality, HvrVoiceIntentParser.Parse("切换最高画质", true).Kind,
+                "'切换最高画质' maps to BrowserHighestQuality");
+            AssertEqual(HvrVoiceIntentKind.SkipIntro, HvrVoiceIntentParser.Parse("跳过片头", true).Kind,
+                "'跳过片头' maps to SkipIntro");
 
             var synthTex = new Texture2D(128, 72, TextureFormat.RGBA32, false);
             try
@@ -558,7 +636,15 @@ namespace HvrApps.VrHome.Editor
                 var voiceHud = uiSandbox.AddComponent<HvrVoiceFloatingHud>();
                 voiceHud.ShowSilentControlFeedback(HvrIconKind.Sun, "亮度 95%", 0.5f, () => { });
                 voiceHud.ShowAiReplyCard("小艺助手", "测试长文回复内容，验证世界锚定与滚轮阅读卡片。", 7.5f, null);
+                voiceHud.AttachUndoToActiveCard(() => { });
                 AssertTrue(voiceHud != null, "HvrVoiceFloatingHud dual-track modes build cleanly");
+
+                var liveSub = uiSandbox.AddComponent<HvrLiveSubtitleOverlay>();
+                liveSub.SetEnabled(true);
+                liveSub.ShowSubtitle("你好，欢迎来到空间影院", "Hello, welcome to spatial cinema", "en", 5.0f);
+                AssertTrue(liveSub.IsEnabled && liveSub.LastTranslatedText.Contains("空间影院"),
+                    "HvrLiveSubtitleOverlay renders bilingual AI live translation captions cleanly");
+                liveSub.SetEnabled(false);
 
                 var inVrPicker = HvrInVrMediaPickerPanel.Create(uiSandbox.transform, Vector3.zero);
                 inVrPicker.Open(tempRoot);

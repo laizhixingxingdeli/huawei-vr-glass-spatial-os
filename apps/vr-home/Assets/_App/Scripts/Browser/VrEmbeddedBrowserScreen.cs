@@ -296,6 +296,77 @@ namespace HvrApps.VrHome.Browser
             HvrVrBrowserNative.hvr_browser_send_mouse(_browserHandle, HvrVrBrowserNative.MouseWheel, 0.5f, 0.5f, wheelDelta, 0);
         }
 
+        public void ScrollWebPageToTop()
+        {
+            if (_browserHandle == IntPtr.Zero) return;
+            HvrVrBrowserNative.hvr_browser_eval_js(_browserHandle, "window.scrollTo({top:0,behavior:'smooth'});");
+        }
+
+        /// <summary>
+        /// 深度语音控网页：精准点开当前 B站 / YouTube 搜索结果或推荐流中的第 N 个可见视频卡片（1-based），并原地打开不弹新窗口。
+        /// </summary>
+        public void ClickVideoCardByIndex(int oneBasedIndex)
+        {
+            if (_browserHandle == IntPtr.Zero) return;
+            int idx = Mathf.Clamp(oneBasedIndex, 1, 20) - 1;
+            string js =
+                $"(function(targetIdx){{try{{" +
+                $"var sels=['.bili-video-card a[href*=\"/video/\"]','.video-list-item a[href*=\"/video/\"]','.feed-card a[href*=\"/video/\"]'," +
+                $"'.bili-video-card__info--tit a','a[href*=\"/bangumi/play/\"]','ytd-video-renderer a#video-title','ytd-rich-item-renderer a#video-title-link'," +
+                $"'ytd-compact-video-renderer a#thumbnail','a[href*=\"/watch?v=\"]','a[href*=\"/video/BV\"]'];" +
+                $"var seen=new Set(),cards=[];" +
+                $"for(var s=0;s<sels.length;s++){{var list=document.querySelectorAll(sels[s]);" +
+                $"for(var i=0;i<list.length;i++){{var a=list[i];var href=(a.href||'').split('#')[0];" +
+                $"if(!href||seen.has(href))continue;var r=a.getBoundingClientRect();" +
+                $"if(r.width<24||r.height<12)continue;seen.add(href);cards.push(a);}}" +
+                $"if(cards.length>targetIdx)break;}}" +
+                $"if(cards.length>targetIdx){{var el=cards[targetIdx];el.removeAttribute('target');" +
+                $"el.scrollIntoView({{behavior:'smooth',block:'center'}});setTimeout(function(){{el.click();}},120);}}" +
+                $"}}catch(e){{}}}})({idx});";
+            HvrVrBrowserNative.hvr_browser_eval_js(_browserHandle, js);
+        }
+
+        /// <summary>
+        /// 深度语音控网页：切换 B站弹幕开关（或 YouTube CC 字幕开关）。
+        /// </summary>
+        public void SetWebDanmakuEnabled(bool enabled)
+        {
+            if (_browserHandle == IntPtr.Zero) return;
+            string flag = enabled ? "true" : "false";
+            string js =
+                $"(function(want){{try{{" +
+                $"var cb=document.querySelector('.bui-danmaku-switch-input,.bpx-player-dm-switch input[type=checkbox],input.bui-switch-input');" +
+                $"if(cb){{if(!!cb.checked!==want)cb.click();return;}}" +
+                $"var dmBtn=document.querySelector('.bpx-player-dm-switch,.bilibili-player-video-danmaku-switch');" +
+                $"if(dmBtn){{dmBtn.click();return;}}" +
+                $"var ytCc=document.querySelector('.ytp-subtitles-button');" +
+                $"if(ytCc){{var pressed=ytCc.getAttribute('aria-pressed')==='true';if(pressed!==want)ytCc.click();}}" +
+                $"}}catch(e){{}}}})({flag});";
+            HvrVrBrowserNative.hvr_browser_eval_js(_browserHandle, js);
+        }
+
+        /// <summary>
+        /// 深度语音控网页：自动切换当前网页播放器至最高可用清晰度（支持 B站 / YouTube）。
+        /// </summary>
+        public void SetWebHighestQuality()
+        {
+            if (_browserHandle == IntPtr.Zero) return;
+            const string js =
+                "(function(){try{" +
+                "var items=document.querySelectorAll('.bpx-player-ctrl-quality-menu-item,.squirtle-select-item');" +
+                "if(items&&items.length>0){for(var i=0;i<items.length;i++){var it=items[i];" +
+                "var txt=(it.textContent||'');if(txt.indexOf('大会员')>=0||txt.indexOf('VIP')>=0||it.querySelector('.bpx-player-ctrl-quality-badge-big'))continue;" +
+                "it.click();return;}items[0].click();return;}" +
+                "var ytSet=document.querySelector('.ytp-settings-button');if(ytSet){ytSet.click();}" +
+                "}catch(e){}})();";
+            HvrVrBrowserNative.hvr_browser_eval_js(_browserHandle, js);
+        }
+
+        public void SkipWebIntroSeconds(float seconds = 90f)
+        {
+            SeekWebVideoRelative(Mathf.Clamp(seconds, 15f, 300f));
+        }
+
         public void GoBackInBrowser()
         {
             if (_browserHandle != IntPtr.Zero) HvrVrBrowserNative.hvr_browser_go_back(_browserHandle);
@@ -710,8 +781,13 @@ namespace HvrApps.VrHome.Browser
             }
             if (!string.IsNullOrEmpty(title))
             {
+                bool changed = !string.Equals(_currentTitle, title, StringComparison.Ordinal);
                 _currentTitle = title;
                 if (_pageTitleText != null) _pageTitleText.text = HvrGlassTheme.Truncate(title, 22);
+                if (changed)
+                {
+                    _controller?.NotifyActiveMediaContextChanged(title, _currentUrl);
+                }
             }
         }
 

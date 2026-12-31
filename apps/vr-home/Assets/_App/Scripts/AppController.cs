@@ -42,8 +42,10 @@ namespace HvrApps.VrHome
         // Dual-track Voice & Undo
         private HvrVoiceAssistantService _voiceService;
         private HvrVoiceFloatingHud _voiceHud;
+        private HvrLiveSubtitleOverlay _liveSubtitleOverlay;
         private readonly HvrVoiceUndoManager _voiceUndo = new HvrVoiceUndoManager();
         private bool _pendingBrowserVoiceDictation;
+        private string _lastSystemNotice = string.Empty;
 
         private HvrPassthroughMode _activePassthroughMode = HvrPassthroughMode.Off;
         private bool _wasBareGlasses166gMode;
@@ -147,6 +149,7 @@ namespace HvrApps.VrHome
             _voiceService.OnAudioDuckingChanged += HandleAudioDuckingChanged;
             _voiceService.OnStateChanged += HandleVoiceStateChanged;
             _voiceHud = HvrVoiceFloatingHud.EnsureInstalled(transform, _voiceService);
+            _liveSubtitleOverlay = HvrLiveSubtitleOverlay.EnsureInstalled(transform, _voiceService);
             SyncVoiceAndPassthroughUi();
 
             // Boot directly into our dignified dark frosted glass Spatial Home!
@@ -265,7 +268,13 @@ namespace HvrApps.VrHome
 
         public void ShowQuietStatusChip(HvrIconKind icon, string msg, float durationSec = 2.6f)
         {
+            if (!string.IsNullOrWhiteSpace(msg)) _lastSystemNotice = msg.Trim();
             _voiceHud?.ShowSilentControlFeedback(icon, msg, null, null, durationSec);
+        }
+
+        public void NotifyActiveMediaContextChanged(string title, string url = "")
+        {
+            _voiceService?.UpdateDynamicAsrContext(title, string.Empty);
         }
 
         public void StartVoiceDictationToBrowser()
@@ -674,6 +683,7 @@ namespace HvrApps.VrHome
             TriggerFullRecenter();
             if (_embeddedBrowser != null && _embeddedBrowser.IsActive) _embeddedBrowser.RecenterScreenToGaze();
             if (_virtualCinema != null && _virtualCinema.IsActive) _virtualCinema.RecenterScreenToGaze();
+            _liveSubtitleOverlay?.SnapToSweetSpot(includePitch: true);
         }
 
         public void ToggleVirtualKeyboard()
@@ -858,6 +868,74 @@ namespace HvrApps.VrHome
 
             switch (intent.Kind)
             {
+                case HvrVoiceIntentKind.DismissAssistant:
+                    _voiceService?.DismissAssistantQuietly();
+                    _voiceHud?.HideImmediate();
+                    HvrUiAudioFeedback.PlaySilentVoiceAck();
+                    break;
+                case HvrVoiceIntentKind.LiveSubtitlesOn:
+                case HvrVoiceIntentKind.LiveSubtitlesOff:
+                {
+                    bool enableLive = intent.Kind == HvrVoiceIntentKind.LiveSubtitlesOn;
+                    bool prevLive = _voiceService != null && _voiceService.IsLiveSubtitlesEnabled;
+                    _voiceService?.SetLiveSubtitlesEnabled(enableLive);
+                    if (enableLive) _liveSubtitleOverlay?.SnapToSweetSpot(includePitch: true);
+                    ConfirmVoiceAction(transcript, HvrIconKind.Sparkles,
+                        enableLive ? "AI 实时双语字幕：开" : "AI 实时双语字幕：关",
+                        enableLive ? "已开启实时双语翻译字幕" : "已关闭实时双语字幕",
+                        null, () => _voiceService?.SetLiveSubtitlesEnabled(prevLive));
+                    break;
+                }
+                case HvrVoiceIntentKind.LiveSubtitlesPinOn:
+                case HvrVoiceIntentKind.LiveSubtitlesPinOff:
+                {
+                    bool pin = intent.Kind == HvrVoiceIntentKind.LiveSubtitlesPinOn;
+                    if (pin && _voiceService != null && !_voiceService.IsLiveSubtitlesEnabled)
+                    {
+                        _voiceService.SetLiveSubtitlesEnabled(true);
+                    }
+                    _liveSubtitleOverlay?.SetPinned(pin);
+                    ConfirmVoiceAction(transcript, HvrIconKind.Sparkles,
+                        pin ? "双语字幕常驻显示：开" : "双语字幕自动隐藏：开",
+                        pin ? "已将双语字幕设为常驻显示" : "已取消字幕常驻");
+                    break;
+                }
+                case HvrVoiceIntentKind.BrowserClickVideoIndex:
+                {
+                    int idx = Mathf.Clamp(Mathf.RoundToInt(intent.FloatArgument), 1, 20);
+                    if (browserOpen)
+                    {
+                        _embeddedBrowser.ClickVideoCardByIndex(idx);
+                        ConfirmVoiceAction(transcript, HvrIconKind.Play, $"已点开第 {idx} 个视频", $"正在打开第{idx}个视频");
+                    }
+                    else if (_catalog != null && idx - 1 < _catalog.RecentVideos.Count)
+                    {
+                        VrRecentVideoEntry rv = _catalog.RecentVideos[idx - 1];
+                        ConfirmVoiceAction(transcript, HvrIconKind.Play, $"续播第 {idx} 部：{HvrGlassTheme.Truncate(rv.DisplayTitle, 16)}", $"正在打开第{idx}部最近影片");
+                        LaunchPlayerWithVideo(rv.FilePath);
+                    }
+                    else
+                    {
+                        ConfirmVoiceAction(transcript, HvrIconKind.Browser, $"当前页面未找到第 {idx} 个视频", $"未找到第{idx}个视频");
+                    }
+                    break;
+                }
+                case HvrVoiceIntentKind.BrowserDanmakuOn:
+                case HvrVoiceIntentKind.BrowserDanmakuOff:
+                {
+                    bool dmOn = intent.Kind == HvrVoiceIntentKind.BrowserDanmakuOn;
+                    if (browserOpen) _embeddedBrowser.SetWebDanmakuEnabled(dmOn);
+                    ConfirmVoiceAction(transcript, HvrIconKind.Display, dmOn ? "网页弹幕：开" : "网页弹幕：关", dmOn ? "已打开弹幕" : "已关掉弹幕", null, () => _embeddedBrowser?.SetWebDanmakuEnabled(!dmOn));
+                    break;
+                }
+                case HvrVoiceIntentKind.BrowserHighestQuality:
+                    if (browserOpen) _embeddedBrowser.SetWebHighestQuality();
+                    ConfirmVoiceAction(transcript, HvrIconKind.Sparkles, "已切换最高可用画质", "已尝试切换最高画质");
+                    break;
+                case HvrVoiceIntentKind.SkipIntro:
+                    if (browserOpen) _embeddedBrowser.SkipWebIntroSeconds(90f);
+                    ConfirmVoiceAction(transcript, HvrIconKind.SeekFwd, "跳过片头 +90 秒", "已跳过片头", null, () => _embeddedBrowser?.SeekWebVideoRelative(-90f));
+                    break;
                 case HvrVoiceIntentKind.UndoLastAction:
                     if (_voiceUndo.TryUndo(out string undone))
                     {
@@ -961,7 +1039,7 @@ namespace HvrApps.VrHome
                     SetDiopterPrescription(intent.FloatArgument, intent.SecondaryFloatArgument, true, showOsd: false);
                     float nowL = _driverBridge != null ? _driverBridge.OpticsConfig.left_diopter_deg : 0f;
                     float nowR = _driverBridge != null ? _driverBridge.OpticsConfig.right_diopter_deg : 0f;
-                    ConfirmVoiceAction(transcript, HvrIconKind.Sun, $"近视配平 左{nowL:F0}° / 右{nowR:F0}°", $"近视配平已设为左{nowL:F0}度右{nowR:F0}度", Mathf.Clamp01(Mathf.Max(nowL, nowR) / 700f), () => SetDiopterPrescription(prevL, prevR, true, false));
+                    ConfirmVoiceAction(transcript, HvrIconKind.Sun, $"近视配平 左{nowL:F0}° / 右{nowR:F0}°", $"近视配平已设为左{nowL:F0}度右{nowR:F0}度", Mathf.Clamp01(Mathf.Max(nowL, nowR) / 700f), () => SetDiopterPrescription(prevL, prevR, true, false), openFineTuneWindow: true);
                     break;
                 }
                 case HvrVoiceIntentKind.SetBrightness:
@@ -975,7 +1053,7 @@ namespace HvrApps.VrHome
                     SetBrightness(nextBr);
                     RefreshControlCenterUi();
                     int pct = Mathf.RoundToInt(nextBr * 100f);
-                    ConfirmVoiceAction(transcript, HvrIconKind.Sun, $"亮度 {pct}%", $"亮度已调至百分之{pct}", Mathf.InverseLerp(0.72f, 1.50f, nextBr), () => { SetBrightness(prevBr); RefreshControlCenterUi(); });
+                    ConfirmVoiceAction(transcript, HvrIconKind.Sun, $"亮度 {pct}%", $"亮度已调至百分之{pct}", Mathf.InverseLerp(0.72f, 1.50f, nextBr), () => { SetBrightness(prevBr); RefreshControlCenterUi(); }, openFineTuneWindow: true);
                     break;
                 }
                 case HvrVoiceIntentKind.SetSharpness:
@@ -989,7 +1067,7 @@ namespace HvrApps.VrHome
                     SetSharpness(nextSh);
                     RefreshControlCenterUi();
                     int pct = Mathf.RoundToInt(nextSh * 100f);
-                    ConfirmVoiceAction(transcript, HvrIconKind.Sparkles, $"CAS 锐化 {pct}%", $"锐化已调至百分之{pct}", nextSh, () => { SetSharpness(prevSh); RefreshControlCenterUi(); });
+                    ConfirmVoiceAction(transcript, HvrIconKind.Sparkles, $"CAS 锐化 {pct}%", $"锐化已调至百分之{pct}", nextSh, () => { SetSharpness(prevSh); RefreshControlCenterUi(); }, openFineTuneWindow: true);
                     break;
                 }
                 case HvrVoiceIntentKind.SetRenderScale:
@@ -1001,7 +1079,7 @@ namespace HvrApps.VrHome
                         ? intent.FloatArgument
                         : Mathf.Clamp(prevRs + (intent.Kind == HvrVoiceIntentKind.RenderScaleUp ? +0.20f : -0.20f), 0.80f, 2.25f);
                     float appliedRs = SetEyeRenderScale(targetRs);
-                    ConfirmVoiceAction(transcript, HvrIconKind.Display, $"超采样 {appliedRs:F2}x ({Mathf.RoundToInt(1600f * appliedRs)}px)", $"超采样已调至{appliedRs:F2}倍", Mathf.InverseLerp(0.80f, 2.25f, appliedRs), () => SetEyeRenderScale(prevRs));
+                    ConfirmVoiceAction(transcript, HvrIconKind.Display, $"超采样 {appliedRs:F2}x ({Mathf.RoundToInt(1600f * appliedRs)}px)", $"超采样已调至{appliedRs:F2}倍", Mathf.InverseLerp(0.80f, 2.25f, appliedRs), () => SetEyeRenderScale(prevRs), openFineTuneWindow: true);
                     break;
                 }
                 case HvrVoiceIntentKind.SetIpd:
@@ -1014,7 +1092,7 @@ namespace HvrApps.VrHome
                         : Mathf.Clamp(prevIpd + (intent.Kind == HvrVoiceIntentKind.IpdUp ? +1.0f : -1.0f), 54f, 74f);
                     SetIpdMm(nextIpd);
                     RefreshControlCenterUi();
-                    ConfirmVoiceAction(transcript, HvrIconKind.Passthrough, $"双目瞳距 {nextIpd:F1} mm", $"瞳距已调至{nextIpd:F1}毫米", Mathf.InverseLerp(54f, 74f, nextIpd), () => { SetIpdMm(prevIpd); RefreshControlCenterUi(); });
+                    ConfirmVoiceAction(transcript, HvrIconKind.Passthrough, $"双目瞳距 {nextIpd:F1} mm", $"瞳距已调至{nextIpd:F1}毫米", Mathf.InverseLerp(54f, 74f, nextIpd), () => { SetIpdMm(prevIpd); RefreshControlCenterUi(); }, openFineTuneWindow: true);
                     break;
                 }
                 case HvrVoiceIntentKind.DistortionOn:
@@ -1035,7 +1113,7 @@ namespace HvrApps.VrHome
                     int nextPct = _embeddedBrowser != null
                         ? (intent.Kind == HvrVoiceIntentKind.SetWebZoom ? _embeddedBrowser.SetWebZoomPercent(Mathf.RoundToInt(intent.FloatArgument)) : _embeddedBrowser.StepWebZoom(intent.Kind == HvrVoiceIntentKind.WebZoomIn ? +1 : -1))
                         : 155;
-                    ConfirmVoiceAction(transcript, HvrIconKind.Display, $"网页字号 {nextPct}%", $"字号已调至百分之{nextPct}", Mathf.InverseLerp(85f, 220f, nextPct), () => _embeddedBrowser?.SetWebZoomPercent(prevPct));
+                    ConfirmVoiceAction(transcript, HvrIconKind.Display, $"网页字号 {nextPct}%", $"字号已调至百分之{nextPct}", Mathf.InverseLerp(85f, 220f, nextPct), () => _embeddedBrowser?.SetWebZoomPercent(prevPct), openFineTuneWindow: true);
                     break;
                 }
                 case HvrVoiceIntentKind.ScreenFlat:
@@ -1072,7 +1150,7 @@ namespace HvrApps.VrHome
                     float delta = intent.Kind == HvrVoiceIntentKind.ScreenCloser ? -0.35f : +0.35f;
                     SetScreenDistance(prevD + delta);
                     float nowD = _embeddedBrowser != null ? _embeddedBrowser.ScreenDistanceMeters : 2.65f;
-                    ConfirmVoiceAction(transcript, HvrIconKind.Display, $"巨幕距离 {nowD:F2} m", $"屏幕距离{nowD:F1}米", Mathf.InverseLerp(1.45f, 4.80f, nowD), () => SetScreenDistance(prevD));
+                    ConfirmVoiceAction(transcript, HvrIconKind.Display, $"巨幕距离 {nowD:F2} m", $"屏幕距离{nowD:F1}米", Mathf.InverseLerp(1.45f, 4.80f, nowD), () => SetScreenDistance(prevD), openFineTuneWindow: true);
                     break;
                 }
                 case HvrVoiceIntentKind.ScreenCycleSize:
@@ -1093,8 +1171,21 @@ namespace HvrApps.VrHome
                     break;
                 case HvrVoiceIntentKind.Play:
                 case HvrVoiceIntentKind.TogglePlayPause:
-                    if (browserOpen) _embeddedBrowser.ToggleWebVideoPlayPause(1);
-                    ConfirmVoiceAction(transcript, HvrIconKind.Play, "继续播放", "继续播放");
+                    if (browserOpen)
+                    {
+                        _embeddedBrowser.ToggleWebVideoPlayPause(1);
+                        ConfirmVoiceAction(transcript, HvrIconKind.Play, "继续播放", "继续播放");
+                    }
+                    else if (_catalog != null && _catalog.RecentVideos.Count > 0)
+                    {
+                        VrRecentVideoEntry latest = _catalog.RecentVideos[0];
+                        ConfirmVoiceAction(transcript, HvrIconKind.Play, $"续播：{HvrGlassTheme.Truncate(latest.DisplayTitle, 18)}", "正在继续播放上次看的影片");
+                        LaunchPlayerWithVideo(latest.FilePath);
+                    }
+                    else
+                    {
+                        ConfirmVoiceAction(transcript, HvrIconKind.Play, "暂无最近观看记录，请先挑选影片", "暂无最近观看记录");
+                    }
                     break;
                 case HvrVoiceIntentKind.SeekForward:
                 case HvrVoiceIntentKind.SeekBackward:
@@ -1114,7 +1205,16 @@ namespace HvrApps.VrHome
                     ConfirmVoiceAction(transcript, HvrIconKind.Volume, "已恢复声音", "已恢复声音");
                     break;
                 case HvrVoiceIntentKind.PlayRecentVideo:
-                    if (_catalog != null && _catalog.RecentVideos.Count > 0) LaunchPlayerWithVideo(_catalog.RecentVideos[0].FilePath);
+                    if (_catalog != null && _catalog.RecentVideos.Count > 0)
+                    {
+                        VrRecentVideoEntry latest = _catalog.RecentVideos[0];
+                        ConfirmVoiceAction(transcript, HvrIconKind.Play, $"续播：{HvrGlassTheme.Truncate(latest.DisplayTitle, 18)}", "正在续播最近看过的影片");
+                        LaunchPlayerWithVideo(latest.FilePath);
+                    }
+                    else
+                    {
+                        ConfirmVoiceAction(transcript, HvrIconKind.Play, "暂无最近观看记录", "暂无最近观看记录");
+                    }
                     break;
                 case HvrVoiceIntentKind.PlayClipboardUrl:
                     LaunchPlayerFromClipboardUrl();
@@ -1133,6 +1233,10 @@ namespace HvrApps.VrHome
                 case HvrVoiceIntentKind.BrowserReload:
                     _embeddedBrowser?.ReloadBrowser();
                     ConfirmVoiceAction(transcript, HvrIconKind.Reload, "正在刷新网页", "正在刷新");
+                    break;
+                case HvrVoiceIntentKind.ScrollTop:
+                    _embeddedBrowser?.ScrollWebPageToTop();
+                    ConfirmVoiceAction(transcript, HvrIconKind.ChevronDown, "已回到网页顶部", string.Empty);
                     break;
                 case HvrVoiceIntentKind.ScrollDown:
                     _embeddedBrowser?.ScrollWebPage(-420);
@@ -1175,14 +1279,20 @@ namespace HvrApps.VrHome
             string visualSummary,
             string spokenSummary,
             float? numeric01 = null,
-            Action undoAction = null)
+            Action undoAction = null,
+            bool openFineTuneWindow = false)
         {
             if (undoAction != null)
             {
                 _voiceUndo.Record(visualSummary, undoAction);
             }
 
-            _voiceHud?.ShowSilentControlFeedback(icon, visualSummary, numeric01, undoAction, 2.8f);
+            if (!string.IsNullOrWhiteSpace(visualSummary))
+            {
+                _lastSystemNotice = visualSummary.Trim();
+            }
+
+            _voiceHud?.ShowSilentControlFeedback(icon, visualSummary, numeric01, undoAction, openFineTuneWindow ? 4.5f : 2.8f);
 
             if (HvrUiPreferences.IsImmersiveSilentVoice)
             {
@@ -1192,6 +1302,9 @@ namespace HvrApps.VrHome
             {
                 _voiceService?.SpeakQuickFeedbackAsync(spokenSummary);
             }
+
+            // 同步本地 <1ms 操作写入 AI 多轮上下文，并对连续参数类调节自动开启 5 秒免唤醒微调窗！
+            _voiceService?.RecordLocalActionContext(visualSummary, openFineTuneWindow);
         }
 
         private void DispatchAiAssistantQuery(string query, HvrAiVisualSource visualSource)
@@ -1230,10 +1343,41 @@ namespace HvrApps.VrHome
                 screen_distance_m = browserOpen ? _embeddedBrowser.ScreenDistanceMeters : 2.65f,
                 web_zoom_pct = browserOpen ? _embeddedBrowser.CurrentWebZoomPercent : 155,
                 comfort_panel_open = IsControlCenterOpen,
-                is_playing = browserOpen
+                is_playing = browserOpen,
+                recent_video_count = _catalog != null ? _catalog.RecentVideos.Count : 0,
+                recent_video_titles = BuildRecentVideosSummary(),
+                compositor_fps = _driverBridge != null && _driverBridge.HasFreshTelemetry && _driverBridge.Telemetry.compositor_fps > 1f
+                    ? _driverBridge.Telemetry.compositor_fps
+                    : (1f / Mathf.Max(0.001f, Time.smoothDeltaTime)),
+                vio_tracking_active = _driverBridge != null && _driverBridge.HasFreshTelemetry && _driverBridge.Telemetry.vio_tracking_active,
+                tracking_mode = _driverBridge != null && _driverBridge.HasFreshTelemetry
+                    ? _driverBridge.GetFriendlyTrackingModeLabel()
+                    : (_trackingDetector != null ? _trackingDetector.CurrentMode.ToString() : "Desktop"),
+                video_resolution = browserOpen ? "2560x1440 (WebView2)" : (desktopOpen ? "Desktop Mirror" : string.Empty),
+                live_subtitles_enabled = _voiceService != null && _voiceService.IsLiveSubtitlesEnabled,
+                last_system_notice = _lastSystemNotice ?? string.Empty
             };
 
             _voiceService.AskAiAssistant(query, visualSource, imageB64, ctx);
+        }
+
+        private string BuildRecentVideosSummary()
+        {
+            if (_catalog == null || _catalog.RecentVideos.Count == 0) return string.Empty;
+            var sb = new System.Text.StringBuilder(256);
+            int max = Mathf.Min(6, _catalog.RecentVideos.Count);
+            for (int i = 0; i < max; i++)
+            {
+                VrRecentVideoEntry v = _catalog.RecentVideos[i];
+                if (i > 0) sb.Append("; ");
+                sb.Append(i + 1).Append('.').Append(v.DisplayTitle);
+                if (v.DurationSeconds > 1.0)
+                {
+                    int pct = Mathf.RoundToInt(Mathf.Clamp01((float)(v.LastPositionSeconds / v.DurationSeconds)) * 100f);
+                    sb.Append('(').Append(pct).Append("%)");
+                }
+            }
+            return sb.ToString();
         }
 
         private void HandleAiResponseReady(HvrAiAssistantResponse resp)
@@ -1248,6 +1392,25 @@ namespace HvrApps.VrHome
         public int ExecuteAiAgentActions(HvrAiAgentAction[] actions)
         {
             if (actions == null || actions.Length == 0) return 0;
+
+            // 快照可逆硬件/场景状态，使多步场景宏（如“睡觉看片了”）支持一键完整撤销！
+            float snapBr = _driverBridge != null ? _driverBridge.OpticsConfig.brightness : 1.12f;
+            float snapSh = _driverBridge != null ? _driverBridge.OpticsConfig.sharpness : 0.55f;
+            float snapIpd = _driverBridge != null ? (_driverBridge.OpticsConfig.ipd_meters * 1000f) : 64.0f;
+            bool snapDist = _driverBridge == null || _driverBridge.OpticsConfig.distortion_enabled;
+            float snapK1 = _driverBridge != null ? _driverBridge.OpticsConfig.k1_green : 0.048f;
+            bool snapVio = _driverBridge == null || _driverBridge.HidConfig.enable_stereo_vio_6dof;
+            float snapRs = ActiveEyeRenderScale;
+            bool snapRec = HvrPassthroughRuntimeBridge.IsReclinedMode;
+            HvrPassthroughMode snapPt = _activePassthroughMode;
+            bool snapLights = _hallEnvironment != null && _hallEnvironment.IsLightsOut;
+            float snapDistM = _embeddedBrowser != null ? _embeddedBrowser.ScreenDistanceMeters : 2.65f;
+            float snapCurve = _embeddedBrowser != null ? _embeddedBrowser.ScreenCurvatureDeg : 22f;
+            int snapZoom = _embeddedBrowser != null ? _embeddedBrowser.CurrentWebZoomPercent : 175;
+            float snapDiopL = _driverBridge != null ? _driverBridge.OpticsConfig.left_diopter_deg : HvrPassthroughRuntimeBridge.LeftDiopterDeg;
+            float snapDiopR = _driverBridge != null ? _driverBridge.OpticsConfig.right_diopter_deg : HvrPassthroughRuntimeBridge.RightDiopterDeg;
+            bool snapLiveSub = _voiceService != null && _voiceService.IsLiveSubtitlesEnabled;
+            bool anyReversibleChanged = false;
 
             int executed = 0;
             for (int i = 0; i < actions.Length; i++)
@@ -1281,6 +1444,41 @@ namespace HvrApps.VrHome
                         else if (string.Equals(act.url, "browser", StringComparison.OrdinalIgnoreCase)) { EnterEmbeddedBrowser(null); executed++; }
                         else if (IsSupportedOnlineUrl(act.url)) { EnterEmbeddedBrowser(act.url.Trim()); executed++; }
                         break;
+                    case "browser_action":
+                    {
+                        string bcmd = (act.command ?? string.Empty).Trim().ToLowerInvariant();
+                        if (bcmd == "open") { EnterEmbeddedBrowser(null); executed++; }
+                        else if (browserOpen)
+                        {
+                            if (bcmd == "back") _embeddedBrowser.GoBackInBrowser();
+                            else if (bcmd == "forward") _embeddedBrowser.GoForwardInBrowser();
+                            else if (bcmd == "reload") _embeddedBrowser.ReloadBrowser();
+                            else if (bcmd == "scroll_down") _embeddedBrowser.ScrollWebPage(-420 * Mathf.Max(1, act.scroll_steps));
+                            else if (bcmd == "scroll_up") _embeddedBrowser.ScrollWebPage(+420 * Mathf.Max(1, act.scroll_steps));
+                            else if (bcmd == "scroll_top") _embeddedBrowser.ScrollWebPageToTop();
+                            else if (bcmd == "click_video") _embeddedBrowser.ClickVideoCardByIndex(Mathf.Max(1, act.index));
+                            else if (bcmd == "danmaku_on") _embeddedBrowser.SetWebDanmakuEnabled(true);
+                            else if (bcmd == "danmaku_off") _embeddedBrowser.SetWebDanmakuEnabled(false);
+                            else if (bcmd == "highest_quality") _embeddedBrowser.SetWebHighestQuality();
+                            else if (bcmd == "skip_intro") _embeddedBrowser.SkipWebIntroSeconds(act.seek_delta_sec > 5f ? act.seek_delta_sec : 90f);
+                            executed++;
+                        }
+                        break;
+                    }
+                    case "set_live_subtitles":
+                        _voiceService?.SetLiveSubtitlesEnabled(act.enabled, act.target_lang);
+                        if (act.enabled)
+                        {
+                            if (act.pinned) _liveSubtitleOverlay?.SetPinned(true);
+                            _liveSubtitleOverlay?.SnapToSweetSpot(includePitch: true);
+                        }
+                        anyReversibleChanged = true;
+                        executed++;
+                        break;
+                    case "set_diagnostics_hud":
+                        FindObjectOfType<HvrDiagnosticsHud>(true)?.SetHudVisible(act.enabled);
+                        executed++;
+                        break;
                     case "open_settings_panel":
                         if (act.enabled) OpenControlCenterCategory(HvrSettingsCategory.DisplayComfort);
                         else CloseControlCenter();
@@ -1293,6 +1491,7 @@ namespace HvrApps.VrHome
                         break;
                     case "reset_optics":
                         ResetToRecommendedDefaults();
+                        anyReversibleChanged = true;
                         executed++;
                         break;
                     case "open_in_3d_cinema":
@@ -1310,19 +1509,23 @@ namespace HvrApps.VrHome
                         HvrPassthroughMode pt = m == "full" ? HvrPassthroughMode.FullStereo
                             : (m == "desk" ? HvrPassthroughMode.DeskPortal : HvrPassthroughMode.Off);
                         SetPassthroughMode(pt, suppressHudBanner: true);
+                        anyReversibleChanged = true;
                         executed++;
                         break;
                     }
                     case "set_reclined_mode":
                         SetReclinedMode(act.enabled, suppressHudBanner: true);
+                        anyReversibleChanged = true;
                         executed++;
                         break;
                     case "set_diopter":
                         SetDiopterPrescription(act.left_deg, act.right_deg, true, showOsd: false);
+                        anyReversibleChanged = true;
                         executed++;
                         break;
                     case "set_lights_out":
                         SetLightsOut(act.enabled);
+                        anyReversibleChanged = true;
                         executed++;
                         break;
                     case "set_optics_tuning":
@@ -1337,6 +1540,7 @@ namespace HvrApps.VrHome
                             if (act.vio_6dof_mode == 0 || act.vio_6dof_mode == 1) _driverBridge.SetStereoVioEnabled(act.vio_6dof_mode == 1);
                             if (act.render_scale >= 0.80f && act.render_scale <= 2.25f) SetEyeRenderScale(act.render_scale);
                             RefreshControlCenterUi();
+                            anyReversibleChanged = true;
                             executed++;
                         }
                         break;
@@ -1348,12 +1552,43 @@ namespace HvrApps.VrHome
                         if (act.curve_deg >= 0f) SetScreenCurvature(act.curve_deg);
                         if (act.web_zoom_pct >= 80 && act.web_zoom_pct <= 220) SetWebZoomPercent(act.web_zoom_pct);
                         if (act.recenter) TriggerRecenter();
+                        anyReversibleChanged = true;
                         executed++;
                         break;
+                    case "launch_media":
+                    {
+                        string src = (act.source ?? string.Empty).Trim().ToLowerInvariant();
+                        if (src == "recent")
+                        {
+                            if (_catalog != null && _catalog.RecentVideos.Count > 0)
+                            {
+                                int idx = Mathf.Clamp(act.recent_index, 0, _catalog.RecentVideos.Count - 1);
+                                LaunchPlayerWithVideo(_catalog.RecentVideos[idx].FilePath);
+                                executed++;
+                            }
+                        }
+                        else if (src == "clipboard")
+                        {
+                            LaunchPlayerFromClipboardUrl();
+                            executed++;
+                        }
+                        else if (src == "file_picker")
+                        {
+                            PickVideoAndLaunchPlayer();
+                            executed++;
+                        }
+                        else if (src == "local_player")
+                        {
+                            VrHomeAppEntry player = _catalog?.FindAppById("vr-player");
+                            if (player != null) { LaunchApp(player, null); executed++; }
+                        }
+                        break;
+                    }
                     case "playback_control":
+                    {
+                        string cmd = (act.command ?? string.Empty).Trim().ToLowerInvariant();
                         if (browserOpen)
                         {
-                            string cmd = (act.command ?? string.Empty).Trim().ToLowerInvariant();
                             if (cmd == "pause") _embeddedBrowser.ToggleWebVideoPlayPause(-1);
                             else if (cmd == "play") _embeddedBrowser.ToggleWebVideoPlayPause(1);
                             else if (cmd == "toggle") _embeddedBrowser.ToggleWebVideoPlayPause(0);
@@ -1363,7 +1598,13 @@ namespace HvrApps.VrHome
                             if (Mathf.Abs(act.seek_delta_sec) > 0.5f) _embeddedBrowser.SeekWebVideoRelative(act.seek_delta_sec);
                             executed++;
                         }
+                        else if ((cmd == "play" || cmd == "toggle") && _catalog != null && _catalog.RecentVideos.Count > 0)
+                        {
+                            LaunchPlayerWithVideo(_catalog.RecentVideos[0].FilePath);
+                            executed++;
+                        }
                         break;
+                    }
                     case "open_ai_config":
                         OpenAiConfigOnDesktop();
                         executed++;
@@ -1373,6 +1614,30 @@ namespace HvrApps.VrHome
                         executed++;
                         break;
                 }
+            }
+
+            if (anyReversibleChanged)
+            {
+                Action compositeUndo = () =>
+                {
+                    SetBrightness(snapBr);
+                    SetSharpness(snapSh);
+                    SetIpdMm(snapIpd);
+                    SetDistortion(snapDist, snapK1);
+                    SetStereoVio6Dof(snapVio);
+                    SetEyeRenderScale(snapRs);
+                    SetReclinedMode(snapRec, suppressHudBanner: true);
+                    SetPassthroughMode(snapPt, suppressHudBanner: true);
+                    SetLightsOut(snapLights);
+                    SetScreenDistance(snapDistM);
+                    SetScreenCurvature(snapCurve);
+                    SetWebZoomPercent(snapZoom);
+                    SetDiopterPrescription(snapDiopL, snapDiopR, true, showOsd: false);
+                    _voiceService?.SetLiveSubtitlesEnabled(snapLiveSub);
+                    RefreshControlCenterUi();
+                };
+                _voiceUndo.Record("AI 场景调整", compositeUndo);
+                _voiceHud?.AttachUndoToActiveCard(compositeUndo);
             }
 
             return executed;

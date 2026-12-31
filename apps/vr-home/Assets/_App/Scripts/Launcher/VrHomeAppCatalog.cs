@@ -376,7 +376,7 @@ namespace HvrApps.VrHome.Launcher
                 }
 
                 mirror.Videos.Sort((a, b) => b.LastPlayedUtcTicks.CompareTo(a.LastPlayedUtcTicks));
-                for (int i = 0; i < mirror.Videos.Count && RecentVideos.Count < 4; i++)
+                for (int i = 0; i < mirror.Videos.Count && RecentVideos.Count < 8; i++)
                 {
                     PlayerMemoryVideoMirror v = mirror.Videos[i];
                     if (v == null || string.IsNullOrWhiteSpace(v.FilePath))
