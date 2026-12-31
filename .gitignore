@@ -74,6 +74,7 @@ config/hvr_ai_assistant.json
 .env
 *.log
 *telemetry*.json
+*app_state*.json
 *cookies*.txt
 
 # OS files
