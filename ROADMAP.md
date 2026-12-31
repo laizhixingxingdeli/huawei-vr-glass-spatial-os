@@ -24,6 +24,7 @@
 - [ ] 语音服务独立到 `services/hvr-voice/`：`hvr-voice-daemon.py`（约 2900 行）、`hvr_full_duplex_engine.py`（约 1800 行），补 `requirements.txt`
 - [ ] 拆分 `HvrVoiceAssistantService.cs`（约 1700 行）、`HvrVoiceIntentParser.cs`（约 1500 行）
 - [ ] `native/hvr-openxr-runtime/config/hvr_optics_profile.json` 会被程序运行时写入个人设置（瞳距、平躺、透视），却被 git 跟踪 → 改为“默认模板 + 本地覆盖文件（忽略）”
+- [ ] `apps/vr-home/Assets/_App/Scenes/VrHomeMain.unity` 每次构建/冒烟测试都会被重新生成，产生几百行无意义的 fileID 变化 → 改为构建时生成到临时位置，或不再跟踪该场景文件
 
 ## 🐞 已知问题
 
