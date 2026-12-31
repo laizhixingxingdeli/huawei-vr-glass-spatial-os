@@ -7,7 +7,7 @@
 
 ## 🚧 正在做
 
-- [ ] 项目管理体系落地：AGENTS.md / ROADMAP / 测试精简 / 功能地图 `docs/features/` / AI 验证工具 `tools/hvr-ctl.ps1` 与验证技能（驱动工具部分走分支 `feat/verify-driver`）
+- [ ] AI 自验驱动工具 `tools/hvr-ctl.ps1`、跨应用状态上报 `HvrAppStateReporter`、扩展 `doctor.ps1` 与验证技能 `verify-hvr`（分支 `feat/verify-driver`）
 
 ## 📋 下一步
 
@@ -34,6 +34,7 @@
 
 ### 未发布（`main`，v0.1.0 之后）
 
+- 工程管理：新增 `AGENTS.md` 开发规范、`ROADMAP.md` 任务清单、`docs/features/` 行为级功能地图（15 篇 + 回归索引），并将两个 Unity 应用自测精简为轻量冒烟测试
 - 运行时：Par-CG012 双手柄 6DoF 追踪器（250Hz IMU + 红外 LED 光学定位 + 硬件震动）
 - 运行时：完整 OpenXR Action 绑定、交互配置切换、空间速度与手柄震动
 - 输入：Unity 端适配双手柄 6DoF（触感反馈、防误转、手柄状态显示）
