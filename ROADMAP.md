@@ -1,0 +1,51 @@
+# ROADMAP
+
+> 任务清单。AI 开工前把任务登记到「🚧 正在做」，用户说“合并”后移到「✅ 已完成」。
+> 「✅ 已完成」按版本分组，同时充当更新日志。规则详见 [AGENTS.md](AGENTS.md)。
+
+---
+
+## 🚧 正在做
+
+- [ ] 项目管理体系落地：AGENTS.md / ROADMAP / 测试精简 / 功能地图 `docs/features/` / AI 验证工具 `tools/hvr-ctl.ps1` 与验证技能（驱动工具部分走分支 `feat/verify-driver`）
+
+## 📋 下一步
+
+- [ ] VR 钢琴追踪（分支 `feat/vr-piano`；草稿已在本地 `tools/vr-piano-tracker/`、`tools/launch-vr-piano-cam.ps1`，尚未提交）
+
+## 💡 想法池（以后再说）
+
+- （在这里记录想到但暂时不做的点子）
+
+## 🧹 技术债（分阶段处理，不赶功能时做）
+
+- [ ] 拆分 `apps/vr-player/Assets/_App/Scripts/AppController.cs`（约 2900 行）
+- [ ] 拆分 `apps/vr-home/Assets/_App/Scripts/AppController.cs`（约 1800 行）
+- [ ] 语音服务独立到 `services/hvr-voice/`：`hvr-voice-daemon.py`（约 2900 行）、`hvr_full_duplex_engine.py`（约 1800 行），补 `requirements.txt`
+- [ ] 拆分 `HvrVoiceAssistantService.cs`（约 1700 行）、`HvrVoiceIntentParser.cs`（约 1500 行）
+- [ ] `native/hvr-openxr-runtime/config/hvr_optics_profile.json` 会被程序运行时写入个人设置（瞳距、平躺、透视），却被 git 跟踪 → 改为“默认模板 + 本地覆盖文件（忽略）”
+
+## 🐞 已知问题
+
+- 本地在设置里改过瞳距后，运行时测试「Optics profile values match CV10」会失败：测试读的是被程序改写过的 `hvr_optics_profile.json`（非代码问题，随上方技术债一并解决）
+
+## ✅ 已完成
+
+### 未发布（`main`，v0.1.0 之后）
+
+- 运行时：Par-CG012 双手柄 6DoF 追踪器（250Hz IMU + 红外 LED 光学定位 + 硬件震动）
+- 运行时：完整 OpenXR Action 绑定、交互配置切换、空间速度与手柄震动
+- 输入：Unity 端适配双手柄 6DoF（触感反馈、防误转、手柄状态显示）
+- 语音：全双工流式语音引擎（KWS/VAD、回声消除、插话打断、本地 Kokoro TTS、whisper-turbo）
+- 语音：扩展本地意图（退下休眠、隐式视觉指代、同音纠错）+ 实时双语字幕悬浮层
+- 主页：网页深度语音控制、双语字幕、AI 场景宏一键撤销
+- 播放器：双语字幕、跳过片头、5 秒连续微调窗、AI 场景宏一键撤销
+- 工具：统一忽略所有 Python 虚拟环境目录
+
+### v0.1.0（2026-12-27）
+
+- 自研 C++20 OpenXR 1.0 运行时：HID IMU + UVC + AVX2 Stereo VIO、1kHz Late-Latching + 3DoF ATW、短焦光学合成器（RGSS / CAS / IGN / 近视配平）
+- 90Hz 零拷贝内置浏览器（WebView2）与曲面电脑屏（DXGI + GPU 光标）
+- 8K 10-bit D3D11VA 零拷贝播放器：VR180 / 360° / 鱼眼 / EAC、SBS / TB、防斗鸡眼、平躺模式
+- 暗色磨砂玻璃 Spatial UI Kit：Dock、快捷浮岛、二级设置、中文软键盘、4 步双目标定向导
+- 双轨语音（本地直控 + 云端多模态视觉 AI）、实景透视与 Desk Portal
