@@ -721,6 +721,16 @@ namespace HvrGlass.Input
             Quaternion worldRot = _rigOrigin.rotation * localRot;
             Vector3 rayDir = worldRot * Vector3.forward;
 
+            bool gripDown = gripHeld && !prevGrip;
+            if (recenterTriggered)
+            {
+                SendHapticImpulse(role, 0.55f, 0.055f);
+            }
+            else if (gripDown || toggleHudTriggered)
+            {
+                SendHapticImpulse(role, 0.28f, 0.025f);
+            }
+
             return new HvrPointerState
             {
                 Role = role,
@@ -738,7 +748,7 @@ namespace HvrGlass.Input
                 SecondaryUp = actualSixDof && primaryBtnUp,
                 IsRightClickNative = false,
                 GripHeld = gripHeld,
-                GripDown = gripHeld && !prevGrip,
+                GripDown = gripDown,
                 GripUp = !gripHeld && prevGrip,
                 ToggleHudTriggered = toggleHudTriggered,
                 RecenterTriggered = recenterTriggered,

@@ -90,8 +90,9 @@ namespace HvrApps.VrHome.UI
             float dxCm = t.head_x * 100f;
             float dyCm = (t.head_y - _bridge.OpticsConfig.standing_eye_height_meters) * 100f;
             float dzCm = t.head_z * 100f;
+            string ctrlTag = _bridge.GetFriendlyControllerStatusLabel();
             _poseTelemetryText.text =
-                $"实时位移  <b>X {dxCm:+0.0;-0.0;0.0} cm   Y {dyCm:+0.0;-0.0;0.0} cm   Z {dzCm:+0.0;-0.0;0.0} cm</b>  |  IR 帧: {t.vio_ir_frames}";
+                $"位移 <b>X{dxCm:+0.0;-0.0;0.0} Y{dyCm:+0.0;-0.0;0.0} Z{dzCm:+0.0;-0.0;0.0}cm</b>  |  手柄: <color=#52E0FF><b>{ctrlTag}</b></color>";
         }
 
         public void SyncControlsFromConfig()

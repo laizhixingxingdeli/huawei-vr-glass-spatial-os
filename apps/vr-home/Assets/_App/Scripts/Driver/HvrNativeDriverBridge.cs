@@ -38,6 +38,17 @@ namespace HvrApps.VrHome.Driver
         public bool auto_diopter_balance = true;
         public float left_optical_zoom = 1.0f;
         public float right_optical_zoom = 1.0f;
+        public bool ctrl_left_connected;
+        public bool ctrl_right_connected;
+        public bool ctrl_left_imu;
+        public bool ctrl_right_imu;
+        public bool ctrl_left_6dof;
+        public bool ctrl_right_6dof;
+        public int ctrl_left_battery;
+        public int ctrl_right_battery;
+        public int ctrl_left_ir_leds;
+        public int ctrl_right_ir_leds;
+        public long ctrl_haptics_sent;
     }
 
     [Serializable]
@@ -486,6 +497,29 @@ namespace HvrApps.VrHome.Driver
             }
 
             return Telemetry.tracking_source;
+        }
+
+        public string GetFriendlyControllerStatusLabel()
+        {
+            if (!HasFreshTelemetry)
+            {
+                return "未连接";
+            }
+
+            bool l = Telemetry.ctrl_left_connected;
+            bool r = Telemetry.ctrl_right_connected;
+            if (!l && !r)
+            {
+                return "待机/未唤醒";
+            }
+
+            string fmtHand(string tag, bool conn, bool opt6, int bat, int leds)
+            {
+                if (!conn) return $"{tag}:关";
+                return opt6 ? $"{tag}:{bat}%·6DoF({leds}LED)" : $"{tag}:{bat}%·3DoF";
+            }
+
+            return $"{fmtHand("左", l, Telemetry.ctrl_left_6dof, Telemetry.ctrl_left_battery, Telemetry.ctrl_left_ir_leds)}  {fmtHand("右", r, Telemetry.ctrl_right_6dof, Telemetry.ctrl_right_battery, Telemetry.ctrl_right_ir_leds)}";
         }
 
         private static bool TryReadSharedText(string path, out string content)

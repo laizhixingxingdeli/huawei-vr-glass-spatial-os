@@ -97,7 +97,16 @@ namespace HvrGlass.Input
 
             if (_enableSnapTurn && _inputManager.ActiveTrackingMode != HvrTrackingMode.DesktopSimulator)
             {
-                ProcessSnapTurn(_inputManager.PrimaryPointer.PrimaryAxis2D.x);
+                bool aimingAtUi = _raycaster != null && (_raycaster.IsExternalUiHovered || _raycaster.IsHittingInteractable);
+                Vector2 stick = _inputManager.PrimaryPointer.PrimaryAxis2D;
+                if (!aimingAtUi && Mathf.Abs(stick.y) < 0.35f)
+                {
+                    ProcessSnapTurn(stick.x);
+                }
+                else if (Mathf.Abs(stick.x) < 0.25f)
+                {
+                    _snapTurnCoolingDown = false;
+                }
             }
         }
 

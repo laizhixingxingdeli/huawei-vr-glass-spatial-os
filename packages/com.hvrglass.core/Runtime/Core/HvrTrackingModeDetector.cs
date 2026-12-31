@@ -15,7 +15,8 @@ namespace HvrGlass.Core
         private HvrTrackingModeOverride _runtimeOverride = HvrTrackingModeOverride.AutoDetect;
 
         private Vector3 _lastHeadPos;
-        private Vector3 _lastControllerPos;
+        private Vector3 _lastLeftControllerPos;
+        private Vector3 _lastRightControllerPos;
         private Quaternion _initialRightCtrlRot;
         private Quaternion _initialLeftCtrlRot;
         private bool _hasInitialRightRot;
@@ -95,21 +96,22 @@ namespace HvrGlass.Core
             {
                 _hasInitialLeftRot = false;
                 _hasInitialRightRot = false;
+                _lastLeftControllerPos = Vector3.zero;
+                _lastRightControllerPos = Vector3.zero;
+                _observedControllerPositionVariance = false;
                 _observedRealControllerActivity = false;
                 return HvrTrackingMode.ThreeDofGaze;
             }
 
             // 防止部分 PCVR 驱动（如未开启物理手柄时的虚拟手柄占位节点）劫持头瞄准星：
-            // 仅当检测到真实手柄旋转变动、空间位移或按键输入时才切入手柄追踪模式
+            // 仅当检测到真实手柄旋转变动、空间位移、有效追踪角速度或按键输入时才切入手柄追踪模式
             if (!_observedRealControllerActivity)
             {
                 return HvrTrackingMode.ThreeDofGaze;
             }
 
             bool controllerHas6Dof = HasPositionalTracking(left) || HasPositionalTracking(right);
-            bool headHas6Dof = HasPositionalTracking(head);
-
-            if (controllerHas6Dof && headHas6Dof)
+            if (controllerHas6Dof)
             {
                 return HvrTrackingMode.SixDofControllers;
             }
@@ -131,30 +133,43 @@ namespace HvrGlass.Core
                 }
             }
 
-            ObserveControllerActivity(right, ref _hasInitialRightRot, ref _initialRightCtrlRot);
-            ObserveControllerActivity(left, ref _hasInitialLeftRot, ref _initialLeftCtrlRot);
+            ObserveControllerActivity(right, ref _hasInitialRightRot, ref _initialRightCtrlRot, ref _lastRightControllerPos);
+            ObserveControllerActivity(left, ref _hasInitialLeftRot, ref _initialLeftCtrlRot, ref _lastLeftControllerPos);
+        }
 
-            InputDevice activeCtrl = right.isValid ? right : left;
-            if (activeCtrl.isValid && activeCtrl.TryGetFeatureValue(CommonUsages.devicePosition, out Vector3 ctrlPos))
+        private void ObserveControllerActivity(
+            InputDevice ctrl,
+            ref bool hasInitialRot,
+            ref Quaternion initialRot,
+            ref Vector3 lastCtrlPos)
+        {
+            if (!ctrl.isValid)
             {
-                if (_lastControllerPos != Vector3.zero && (ctrlPos - _lastControllerPos).sqrMagnitude > 0.000025f)
+                hasInitialRot = false;
+                lastCtrlPos = Vector3.zero;
+                return;
+            }
+
+            if (ctrl.TryGetFeatureValue(CommonUsages.devicePosition, out Vector3 ctrlPos))
+            {
+                if (lastCtrlPos != Vector3.zero && (ctrlPos - lastCtrlPos).sqrMagnitude > 0.000025f)
                 {
                     _observedControllerPositionVariance = true;
                     _observedRealControllerActivity = true;
                 }
                 if (ctrlPos.sqrMagnitude > 0.0001f)
                 {
-                    _lastControllerPos = ctrlPos;
+                    lastCtrlPos = ctrlPos;
                 }
             }
-        }
 
-        private void ObserveControllerActivity(InputDevice ctrl, ref bool hasInitialRot, ref Quaternion initialRot)
-        {
-            if (!ctrl.isValid)
+            if (ctrl.TryGetFeatureValue(CommonUsages.isTracked, out bool isTracked) && isTracked)
             {
-                hasInitialRot = false;
-                return;
+                if ((ctrl.TryGetFeatureValue(CommonUsages.deviceAngularVelocity, out Vector3 angVel) && angVel.sqrMagnitude > 0.0004f) ||
+                    (ctrl.TryGetFeatureValue(CommonUsages.deviceVelocity, out Vector3 linVel) && linVel.sqrMagnitude > 0.0001f))
+                {
+                    _observedRealControllerActivity = true;
+                }
             }
 
             if (ctrl.TryGetFeatureValue(CommonUsages.deviceRotation, out Quaternion rot))
@@ -182,11 +197,27 @@ namespace HvrGlass.Core
             {
                 _observedRealControllerActivity = true;
             }
+            if (ctrl.TryGetFeatureValue(CommonUsages.grip, out float gripVal) && gripVal > 0.15f)
+            {
+                _observedRealControllerActivity = true;
+            }
             if (ctrl.TryGetFeatureValue(CommonUsages.gripButton, out bool gripBtn) && gripBtn)
             {
                 _observedRealControllerActivity = true;
             }
             if (ctrl.TryGetFeatureValue(CommonUsages.primaryButton, out bool primBtn) && primBtn)
+            {
+                _observedRealControllerActivity = true;
+            }
+            if (ctrl.TryGetFeatureValue(CommonUsages.secondaryButton, out bool secBtn) && secBtn)
+            {
+                _observedRealControllerActivity = true;
+            }
+            if (ctrl.TryGetFeatureValue(CommonUsages.menuButton, out bool menuBtn) && menuBtn)
+            {
+                _observedRealControllerActivity = true;
+            }
+            if (ctrl.TryGetFeatureValue(CommonUsages.primary2DAxisClick, out bool stickClick) && stickClick)
             {
                 _observedRealControllerActivity = true;
             }

@@ -146,6 +146,7 @@ namespace HvrGlass.UI
                 : HvrTrackingMode.DesktopSimulator;
 
             HvrPointerState ptr = _inputService != null ? _inputService.PrimaryPointer : default;
+            HvrPointerState sec = _inputService != null ? _inputService.SecondaryPointer : default;
 
             _sb.Clear();
             _sb.AppendLine("<b>HUAWEI VR Glass - Performance & Hardware HUD</b>");
@@ -154,9 +155,10 @@ namespace HvrGlass.UI
             _sb.AppendFormat("OpenXR 头显状态: {0} | 追踪模式: <color=#5CE1E6><b>{1}</b></color>\n",
                 xrRunning ? "<color=#52FF8E>已连接激活</color>" : "<color=#FFD166>未连接 (桌面键鼠模拟中)</color>",
                 FormatTrackingModeLabel(mode));
-            _sb.AppendFormat("主交互射线: {0} ({1}) | 扳机: {2:F2} | 摇杆: ({3:F1}, {4:F1})\n",
+            _sb.AppendFormat("主射线: {0} ({1}) | 副手: {2} | 扳机: {3:F2} | 摇杆: ({4:F1}, {5:F1})\n",
                 ptr.Role,
                 ptr.IsSixDofPositional ? "6DoF空间定位" : "3DoF运动学/模拟",
+                sec.IsConnected ? sec.Role.ToString() : "未激活",
                 ptr.SelectValue,
                 ptr.PrimaryAxis2D.x,
                 ptr.PrimaryAxis2D.y);
