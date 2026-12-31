@@ -620,6 +620,31 @@ namespace HvrApps.VrPlayer.Editor
                 AssertTrue(!routeSeek && seekFast.Kind == HvrVoiceIntentKind.SeekForward && Mathf.Abs(seekFast.FloatArgument - 30f) < 0.1f,
                     "VR Player keeps '快进30秒' on <1ms local deterministic path");
 
+                bool routeDismiss = HvrVoiceIntentParser.ShouldRouteToAiAssistant(
+                    "退下吧", false, HvrPassthroughMode.Off,
+                    out HvrVoiceIntent dismissFast, out _, out _);
+                AssertTrue(!routeDismiss && dismissFast.Kind == HvrVoiceIntentKind.DismissAssistant,
+                    "VR Player handles '退下吧' locally as DismissAssistant");
+
+                bool routeLiveSub = HvrVoiceIntentParser.ShouldRouteToAiAssistant(
+                    "打开实时同声翻译字幕", false, HvrPassthroughMode.Off,
+                    out HvrVoiceIntent liveFast, out _, out _);
+                AssertTrue(!routeLiveSub && liveFast.Kind == HvrVoiceIntentKind.LiveSubtitlesOn,
+                    "VR Player handles '打开实时同声翻译字幕' locally as LiveSubtitlesOn");
+
+                bool routeImplicit = HvrVoiceIntentParser.ShouldRouteToAiAssistant(
+                    "这句话什么意思", false, HvrPassthroughMode.Off,
+                    out _, out HvrAiVisualSource visImp, out _);
+                AssertTrue(routeImplicit && visImp == HvrAiVisualSource.ActiveScreen,
+                    "VR Player implicit reference '这句话什么意思' auto-attaches ActiveScreen");
+
+                var liveOverlay = testGo.AddComponent<HvrLiveSubtitleOverlay>();
+                liveOverlay.SetEnabled(true);
+                liveOverlay.SetPinned(true);
+                liveOverlay.ShowSubtitle("已实时翻译字幕", "Live translated line", "en", 4.0f);
+                AssertTrue(liveOverlay.IsEnabled && liveOverlay.IsPinned && liveOverlay.LastOriginalText == "Live translated line",
+                    "VR Player HvrLiveSubtitleOverlay initializes, pins, and displays live subtitle cleanly");
+
                 // 验证 VR Player AI Agent 多工具复合控机执行器（前后自动快照并恢复真实驱动配置文件，绝不污染用户设置）
                 string wsRoot = HvrPassthroughRuntimeBridge.ResolveWorkspaceRoot();
                 string optFile = Path.Combine(wsRoot, "native", "hvr-openxr-runtime", "config", "hvr_optics_profile.json");
