@@ -13,7 +13,6 @@
   <img src="https://img.shields.io/badge/Compositor-90Hz%20Late--Latching%20%2B%20ATW-0EA5E9?style=flat-square" alt="90Hz ATW" />
   <img src="https://img.shields.io/badge/Pipeline-D3D11%20KeyedMutex%20Zero--Copy-10B981?style=flat-square" alt="Zero-Copy" />
   <img src="https://img.shields.io/badge/Playback-8K%2060fps%2010--bit%20HEVC-8B5CF6?style=flat-square" alt="8K 10-bit HEVC" />
-  <img src="https://img.shields.io/badge/Automated%20Tests-359%2B%20Passing-22C55E?style=flat-square" alt="359+ Tests Passing" />
 </p>
 
 <p>
@@ -57,7 +56,7 @@
 | **躺看与人体工学** | 缺少针对平躺场景的球幕与坐标系锁定，仰卧看片脖子累 | 一键 **88° 平躺吸天花板模式** + 鼠标中键长按**水平+俯仰三维同步重居中** + 防晕单眼模式 | **床上平躺巨幕天花板体验** |
 | **实景透视（Passthrough）** | 原生 CV10 几乎无实用透视与桌面小窗，找键盘/喝水必须频繁摘眼镜 | 复用 Par-CG012 双目镜头实现 **全景 3D 实景透视** + **低头桌面小窗（Desk Portal）** | **不摘镜看清键盘与桌面** |
 | **语音与多模态 AI** | 无视觉理解能力，语音控制能力有限 | **`<1ms` 本地零延迟指令直控** + 免唤醒常驻 + **云端多模态视觉 AI**（看屏/字幕翻译/看实景）+ **8 秒语音撤销安全网** | **动口即控、看屏答疑翻译** |
-| **开放性与可扩展性** | 完全闭源黑盒，停更后无法修复 Win11/新显卡兼容问题 | 全栈 C++20 + Unity UPM 模块化开源，内置 **359+ 项自动化回归测试** | **透明可控、持续进化** |
+| **开放性与可扩展性** | 完全闭源黑盒，停更后无法修复 Win11/新显卡兼容问题 | 全栈 C++20 + Unity UPM 模块化开源，内置 OpenXR 运行时自动化测试与功能地图回归清单 | **透明可控、持续进化** |
 
 ### 六大决定性体验跃升
 
@@ -176,7 +175,6 @@ flowchart TD
 | **合成器 Shader 纹理采样优化** | **`-73.3%`**（`60 → 16 fetches/px`） | `DistortUv` 畸变 ALU 同步削减 **`-95%`**（`60 → 3`），显著降低每帧 GPU 合成开销 |
 | **眼部渲染目标显存与带宽优化** | **`-87.5%`**（`~1,060 MB → ~132 MB`） | 自适应 `2× MSAA` + `allowHDR = false`（高刷高超采样下依然轻盈） |
 | **浏览器 / 桌面 / 8K 解码 PCIe 回读** | **`0 MB/s`** | 全链路 D3D11 KeyedMutex 跨设备共享显存纹理，通过 `GL.IssuePluginEvent` 在渲染线程零拷贝刷新 |
-| **全栈自动化回归测试** | **`359+` 项全通过** | C++ OpenXR `65/65` + `vr-home` `178/178` + `vr-player` `116/116` |
 
 ---
 
@@ -290,7 +288,7 @@ huawei-vr-glass-spatial-os/
 ### 一键编译与自动化回归测试
 
 ```powershell
-# 1. 编译并运行自研 OpenXR 运行时与光学合成器测试 (65 项 C++ 自动化测试)
+# 1. 编译并运行自研 OpenXR 运行时与光学合成器自动化测试
 .\tools\build-hvr-runtime.ps1 -RunTests
 
 # 2. 编译并验证三大 D3D11 KeyedMutex 零拷贝原生插件
@@ -298,7 +296,7 @@ huawei-vr-glass-spatial-os/
 .\tools\build-hvr-vr-browser.ps1 -RunTests      # 需先通过 NuGet 恢复 WebView2 SDK 至 native/hvr-vr-browser/third_party/webview2
 .\tools\build-hvr-video-decoder.ps1             # 可选：设置 $env:HVR_TEST_8K_VIDEO 后加 -RunTests 跑 8K 实测
 
-# 3. Unity 空间 OS 自动化自测与打包 (vr-home 178 项 + vr-player 116 项)
+# 3. Unity 空间 OS 打包 + 冒烟测试
 .\tools\build-vr-home.ps1 -RunSelfTest
 .\tools\build-vr-player.ps1 -RunSelfTest
 
