@@ -7,12 +7,14 @@ from __future__ import annotations
 import asyncio
 import base64
 import collections
+import io
 import json
 import os
 import subprocess
 import sys
 import threading
 import time
+import wave
 from pathlib import Path
 
 from .audio_endpoints import clean_text_for_speech, decode_compressed_audio_to_wav_24k, wrap_pcm16_mono_to_wav

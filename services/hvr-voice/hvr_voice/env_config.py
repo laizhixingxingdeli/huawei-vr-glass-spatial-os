@@ -67,6 +67,8 @@ def _inject_nvidia_cuda_dll_dirs() -> list[str]:
 
 def _setup_safe_stdio() -> None:
     """Under pythonw.exe / hidden subprocesses on Windows, stdout/stderr may be None; route safely to log file."""
+    if sys.stdout is not None and sys.stderr is not None:
+        return
     log_dir = WORKSPACE_ROOT / "builds"
     try:
         log_dir.mkdir(parents=True, exist_ok=True)
@@ -215,7 +217,7 @@ VR_AGENT_SYSTEM_PROMPT = """你是运行在「HUAWEI VR Glass CV10 (3200x1600 90
     * mount_pitch_deg / mount_roll_deg: 头显安装俯仰角(-20~25°，默认11°)/安装横滚水平角(-10~10°，默认0°)（不改填 -99）
 - {"tool": "set_diopter", "left_deg": 0~700, "right_deg": 0~700} : 设置左右眼近视旋钮电子度数自动不等像差配平（如 350=350度；只改单眼另一眼填 -1；归零两眼填 0）
 - {"tool": "set_reclined_mode", "enabled": true | false} : 开启/关闭 166g 裸镜平躺天花板模式（解锁 +89.5° 无万向节死锁悬停）
-- {"tool": "set_passthrough", "mode": "off" | "full" | "desk" | "", "opacity": -1 | 0.20~1.0, "tint": -1 | 0 | 1} : 切换 Par-CG012 双目 3D 实景透视（"full"=全景透视，"desk"=低头看键鼠小窗，"off"=关闭；opacity=透视不透明度；tint: 0=原色，1=青色科技夜视）
+- {"tool": "set_passthrough", "mode": "off" | "full" | "desk" | "", "opacity": -1 | 0.35~1.0, "tint": -1 | 0 | 1} : 切换 Par-CG012 双目 3D 实景透视（"full"=全景透视，"desk"=低头看键鼠小窗，"off"=关闭；opacity=透视不透明度；tint: 0=原色，1=青色科技夜视）
 - {"tool": "set_lights_out", "enabled": true | false} : 开启(true)/关闭(false)影院熄灯纯黑暗场环境
 - {"tool": "set_stereo_comfort", "autofocus_mode": -1 | 0 | 1, "single_eye_mode": -1 | 0 | 1, "convergence_deg": -99 | -12~12, "vertical_align_deg": -99 | -4~4} : 3D 影院立体舒适度（autofocus_mode=1 开启 NCC 视线中心自动防斗鸡眼对焦；single_eye_mode=1 开启防晕单眼 2D 模式；convergence_deg 手动汇聚角正值推远近景；vertical_align_deg 双目高低眼对齐）
 - {"tool": "adjust_screen", "distance_m": -1, "distance_delta_m": 0, "width_m": -1, "size_preset": "", "curve_deg": -1, "dome_zoom": -1, "fisheye_fov_deg": -1, "pitch_offset_deg": -99, "roll_offset_deg": -99, "web_zoom_pct": -1, "cycle_size": false, "recenter": false} :
