@@ -7,7 +7,7 @@
 
 ## 🚧 正在做
 
-- （当前无进行中任务）
+- [ ] 消除 `VrHomeMain.unity` 构建与冒烟自测时的无意义 `fileID` 重生变更（分支 `fix/vr-home-scene-churn`）
 
 ## 📋 下一步
 
