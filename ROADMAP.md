@@ -7,7 +7,7 @@
 
 ## 🚧 正在做
 
-- [ ] VR 钢琴裸手追踪与空间弹琴原型（分支 `feat/vr-piano`，worktree `c:\program1\VR-piano`）
+- [ ] HVR 空间钢琴（`apps/vr-piano`，机械键盘 90Hz 3D 钢琴 + 实时合成器 + 瀑布流音游；分支 `feat/vr-piano`，worktree `c:\program1\VR-piano`）
 
 ## 📋 下一步
 
