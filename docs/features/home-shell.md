@@ -23,7 +23,7 @@
 
 ## 怎么验证
 ### AI 可验（不需要戴头显）
-- 运行 `.\tools\build-vr-home.ps1 -RunSelfTest` → 12 项冒烟测试全部通过并产出 `builds\vr-home\vr-home.exe`。
+- 运行 `.\tools\build-vr-home.ps1 -RunSelfTest` → 冒烟测试全部通过并产出 `builds\vr-home\vr-home.exe`，且构建与自测前后 `Assets/_App/Scenes/VrHomeMain.unity` 保持零文件改动（幂等复用已有主场景，不产生随机 `fileID` 噪音）。
 - 启动 `vr-home`：检查应用状态处在主页大厅；按 `2` 切入内置浏览器，按 `Home` 回到主页大厅；按 `C` 打开控制中心「硬件与标定」，按 `Esc` 关闭控制中心。
 - 截取桌面镜像窗口：可见暗色磨砂玻璃主界面、底部 7 图标 Dock 及展开的一级浮岛/二级设置面板。
 ### 需要戴头显验证
@@ -34,5 +34,6 @@
 
 ## 坑点
 - 当内置网页输入框或软键盘处于文本输入焦点时（`SuppressKeyboardSelect = true`），字母/空格/回车键会交给输入法打字，此时不要误以为单键快捷键失灵（`Home` / `Esc` 仍可随时退回）。
+- `BuildVrHomeBatchMode` 与冒烟自测默认通过 `EnsureVrHomeMainScene()` 幂等复用磁盘已有 `VrHomeMain.unity`；若需在编辑器内强制从代码重新生成主场景资产，请点击顶部菜单 `HVR Glass -> VR 空间桌面 -> 1. 一键生成 VR 空间桌面主场景 (VrHomeMain.unity)`。
 
-相关代码：`apps/vr-home/Assets/_App/Scripts/AppController.cs`（及 `.ControlCenter.cs` / `.Voice.cs` / `.AiAgent.cs`）、`UI/VrHomeDashboardPanel.cs`、`packages/com.hvrglass.ui/Runtime/System/HvrUnifiedSystemDock.cs`、`HvrControlCenterPanel.cs`、`HvrSpatialVirtualKeyboard.cs`
+相关代码：`apps/vr-home/Assets/_App/Scripts/AppController.cs`（及 `.ControlCenter.cs` / `.Voice.cs` / `.AiAgent.cs`）、`Editor/VrHomeSceneCreator.cs`、`UI/VrHomeDashboardPanel.cs`、`packages/com.hvrglass.ui/Runtime/System/HvrUnifiedSystemDock.cs`、`HvrControlCenterPanel.cs`、`HvrSpatialVirtualKeyboard.cs`
