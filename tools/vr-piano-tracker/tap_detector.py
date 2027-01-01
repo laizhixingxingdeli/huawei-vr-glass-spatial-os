@@ -85,15 +85,16 @@ class _OneEuro1D:
 @dataclass
 class _FingerTracker:
     finger_id: str
-    fx: _OneEuro1D = field(default_factory=lambda: _OneEuro1D(min_cutoff=3.5, beta=0.18))
-    fy: _OneEuro1D = field(default_factory=lambda: _OneEuro1D(min_cutoff=3.5, beta=0.18))
-    f_rel: _OneEuro1D = field(default_factory=lambda: _OneEuro1D(min_cutoff=4.0, beta=0.22))
+    fx: _OneEuro1D = field(default_factory=lambda: _OneEuro1D(min_cutoff=3.0, beta=0.14))
+    fy: _OneEuro1D = field(default_factory=lambda: _OneEuro1D(min_cutoff=3.0, beta=0.14))
+    f_rel: _OneEuro1D = field(default_factory=lambda: _OneEuro1D(min_cutoff=2.2, beta=0.08))
     prev_px: Optional[float] = None
     prev_py: Optional[float] = None
     prev_rel_drop: Optional[float] = None
     prev_t: Optional[float] = None
     # Tracks the recent highest (most raised / smallest drop) rest posture for this finger
     rest_rel_drop: Optional[float] = None
+    down_streak: int = 0
     pressed_midi: Optional[int] = None
     press_rel_drop: float = 0.0
     press_time: float = -1.0
@@ -103,21 +104,23 @@ class _FingerTracker:
 
 @dataclass
 class TapDetectorConfig:
-    # Combined downward strike speed threshold (hand-scale units / sec). Lower = more sensitive.
-    strike_vel_threshold: float = 0.85
-    # Minimum actual finger dip below its recent raised baseline (hand-scale units; ~0.045 ~ 7mm)
-    min_drop_delta: float = 0.045
+    # Combined downward strike speed threshold (hand-scale units / sec). Higher = less hover false trigger.
+    strike_vel_threshold: float = 1.25
+    # Minimum actual finger dip below its recent raised baseline (hand-scale units)
+    min_drop_delta: float = 0.080
+    # Consecutive frames of downward motion required (kills 1-frame MediaPipe jitter)
+    min_down_frames: int = 2
     # Relative weight of finger-vs-knuckle dip (vs absolute fingertip image Y motion)
-    palm_relative_weight: float = 0.78
-    # Weight for MediaPipe 3D world-Z depth push (away from overhead camera -> toward desk)
-    overhead_z_weight: float = 12.0
+    palm_relative_weight: float = 0.80
+    # Conservative weight for MediaPipe 3D world-Z depth push (too high amplifies monocular Z noise)
+    overhead_z_weight: float = 2.2
     # Veto triggers when finger is sliding horizontally faster than moving down
-    max_sideways_ratio: float = 1.45
+    max_sideways_ratio: float = 1.20
     # Upward lift speed or upward travel to release a pressed key
     lift_vel_threshold: float = 0.45
-    lift_drop_hysteresis: float = 0.030
+    lift_drop_hysteresis: float = 0.035
     # Minimum time between two strikes on the same finger (prevents desk bounce double-triggers)
-    debounce_sec: float = 0.095
+    debounce_sec: float = 0.11
     # Auto-release if finger stays still on key longer than this (seconds)
     max_hold_sec: float = 2.2
     # Auto-release if finger disappears from camera for longer than this
@@ -265,11 +268,17 @@ class BareHandTapDetector:
                 elif rel_drop < tr.rest_rel_drop:
                     tr.rest_rel_drop = rel_drop
                 elif dt > 0.0:
-                    # Slowly drift baseline toward current rest posture (~0.45s time constant)
-                    alpha = min(1.0, dt / 0.45)
+                    # Relax baseline faster during idle hover so slight drift never accumulates into a false tap
+                    alpha = min(1.0, dt / 0.25)
                     tr.rest_rel_drop += alpha * (rel_drop - tr.rest_rel_drop)
 
                 drop_delta = rel_drop - tr.rest_rel_drop
+
+                # Count consecutive downward-moving frames to kill 1-frame MediaPipe jitter
+                if strike_vel >= self.config.strike_vel_threshold * 0.45:
+                    tr.down_streak += 1
+                else:
+                    tr.down_streak = 0
 
                 tr.prev_px = px
                 tr.prev_py = py
@@ -290,14 +299,16 @@ class BareHandTapDetector:
                     if lifted_vel or lifted_pos or left_kb or changed_key or timed_out:
                         self._release_finger(tr, timestamp, u, v, events)
 
-                # 2. Leading-edge strike trigger (zero deceleration wait!)
-                sideways_veto = strike_vel > 0.0 and v_horiz > (strike_vel * self.config.max_sideways_ratio + 0.35)
+                # 2. Strike trigger with 2-frame anti-jitter confirmation
+                sideways_veto = strike_vel > 0.0 and v_horiz > (strike_vel * self.config.max_sideways_ratio + 0.30)
                 if tr.pressed_midi is None and key is not None and not sideways_veto:
                     fast_enough = strike_vel >= self.config.strike_vel_threshold
                     dipped_enough = drop_delta >= self.config.min_drop_delta
+                    consistent = tr.down_streak >= self.config.min_down_frames
                     debounced = (timestamp - tr.last_trigger_time) >= self.config.debounce_sec
-                    if fast_enough and dipped_enough and debounced:
+                    if fast_enough and dipped_enough and consistent and debounced:
                         self._press_finger(tr, key, strike_vel, rel_drop, timestamp, u, v, events)
+                        tr.down_streak = 0
 
                 score = max(0.0, strike_vel / max(0.1, self.config.strike_vel_threshold))
                 if sideways_veto:

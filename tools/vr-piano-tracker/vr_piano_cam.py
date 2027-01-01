@@ -497,9 +497,11 @@ def main() -> int:
                 rotate_deg = (rotate_deg + 180) % 360
                 calibration.rotate_deg = rotate_deg
             elif key == ord("["):
-                tap_cfg.strike_vel_threshold = max(0.30, round(tap_cfg.strike_vel_threshold - 0.08, 2))
+                tap_cfg.strike_vel_threshold = max(0.45, round(tap_cfg.strike_vel_threshold - 0.12, 2))
+                tap_cfg.min_drop_delta = max(0.035, round(tap_cfg.min_drop_delta - 0.008, 3))
             elif key == ord("]"):
-                tap_cfg.strike_vel_threshold = min(2.50, round(tap_cfg.strike_vel_threshold + 0.08, 2))
+                tap_cfg.strike_vel_threshold = min(3.50, round(tap_cfg.strike_vel_threshold + 0.12, 2))
+                tap_cfg.min_drop_delta = min(0.220, round(tap_cfg.min_drop_delta + 0.008, 3))
             elif key in (ord("1"), ord("2"), ord("3")):
                 octaves = int(chr(key))
                 start_midi = 48 if octaves == 3 else 60

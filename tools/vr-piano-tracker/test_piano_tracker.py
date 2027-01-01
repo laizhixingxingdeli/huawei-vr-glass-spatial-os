@@ -151,6 +151,28 @@ def test_tap_detector_sideways_hand_slide_does_not_false_trigger() -> None:
     assert not any(e.event_type == "note_on" for e in all_events)
 
 
+def test_tap_detector_hover_with_z_jitter_does_not_false_trigger() -> None:
+    layout = PianoLayout(start_midi=60, num_octaves=1)
+    calib = DeskCalibration([(20.0, 480.0), (700.0, 480.0), (700.0, 865.0), (20.0, 865.0)])
+    detector = BareHandTapDetector(layout, calib, TapDetectorConfig())
+
+    rng = np.random.default_rng(42)
+    tx, ty = calib.kb_to_img(0.25, 0.70)
+    all_events = []
+    for i in range(90):
+        t = i / 60.0
+        jx = float(rng.normal(0.0, 2.2))
+        jy = float(rng.normal(0.0, 2.2))
+        jz = float(rng.normal(0.0, 0.012))  # typical monocular MediaPipe world-Z noise
+        hand = _make_hand((tx + jx, ty + jy), wrist_xy=(tx, ty + 140.0), mcp_xy=(tx, ty + 55.0), index_mcp_xy=(tx, ty + 55.0))
+        wpts = [(0.0, 0.0, 0.0) for _ in range(21)]
+        wpts[8] = (0.0, 0.0, jz)
+        hand.world_landmarks = wpts
+        all_events.extend(detector.update([hand], t))
+
+    assert not any(e.event_type == "note_on" for e in all_events)
+
+
 def test_piano_synth_offline_polyphony_and_release() -> None:
     synth = PianoSynth(sample_rate=44100, block_size=256)
     synth.note_on(60, 110)
