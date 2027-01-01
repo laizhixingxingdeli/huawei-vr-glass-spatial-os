@@ -21,6 +21,7 @@ from urllib.request import urlopen
 import cv2
 import numpy as np
 
+from acoustic_gate import AcousticGateConfig, AcousticTapGate
 from adb_camera import AdbScrcpyCamera, list_adb_devices
 from hand_tracker import HAND_CONNECTIONS, MediaPipeHandTracker
 from piano_layout import DeskCalibration, PianoLayout, midi_to_name
@@ -286,6 +287,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--rotate", type=int, default=None, choices=(0, 90, 180, 270), help="Clockwise rotation in degrees")
     parser.add_argument("--udp-port", type=int, default=28765, help="Localhost UDP broadcast port for Unity")
     parser.add_argument("--no-audio", action="store_true", help="Disable local synthesizer output")
+    parser.add_argument("--no-acoustic-gate", action="store_true", help="Start in pure-vision mode without mic desk-tap gate")
+    parser.add_argument("--mic-index", type=int, default=None, help="Explicit sounddevice microphone index")
     return parser.parse_args()
 
 
@@ -361,6 +364,11 @@ def main() -> int:
     if not args.no_audio:
         synth.start()
 
+    acoustic_cfg = AcousticGateConfig()
+    acoustic_gate = AcousticTapGate(acoustic_cfg, device_index=args.mic_index)
+    acoustic_enabled = (not args.no_acoustic_gate) and acoustic_gate.start()
+    last_tap_flash_t = -1.0
+
     calibrating = False
     calib_clicks: List[Tuple[int, int]] = []
 
@@ -419,11 +427,21 @@ def main() -> int:
             fps_ema = (0.9 * fps_ema + 0.1 * (1.0 / dt)) if fps_ema > 0 else (1.0 / dt)
 
             hands = tracker.process_bgr(frame, now)
-            events = detector.update(hands, now)
+            taps = acoustic_gate.pop_taps() if acoustic_enabled else []
+            if taps:
+                last_tap_flash_t = now
+            events = detector.update(
+                hands,
+                now,
+                acoustic_taps=taps,
+                acoustic_gate_enabled=acoustic_enabled,
+            )
 
             if not args.no_audio:
                 for ev in events:
                     if ev.event_type == "note_on":
+                        if acoustic_enabled:
+                            acoustic_gate.notify_synth_note_on(now)
                         synth.note_on(ev.midi_note, ev.velocity)
                     elif ev.event_type == "note_off":
                         synth.note_off(ev.midi_note)
@@ -441,22 +459,40 @@ def main() -> int:
             draw_hands(vis, hands, detector)
 
             # Top status bar
-            cv2.rectangle(vis, (0, 0), (vis.shape[1], 56), (18, 20, 26), -1)
+            cv2.rectangle(vis, (0, 0), (vis.shape[1], 60), (18, 20, 26), -1)
             active_str = " ".join(midi_to_name(m) for m in sorted(detector.active_notes.keys())) or "-"
+            mode_tag = f"MIC:{acoustic_cfg.abs_energy_threshold*1000:.1f}" if acoustic_enabled else f"VIS:{tap_cfg.strike_vel_threshold:.2f}"
             status_line1 = (
-                f"SRC:{source_desc} | FPS:{fps_ema:4.1f} | Hands:{len(hands)} | "
-                f"Oct:{layout.num_octaves} | Sens:{tap_cfg.strike_vel_threshold:.2f} | Notes: {active_str}"
+                f"FPS:{fps_ema:4.1f} | Hands:{len(hands)} | Oct:{layout.num_octaves} | {mode_tag} | Notes:{active_str}"
             )
             if calibrating:
                 prompts = ("1/4 Top-Left", "2/4 Top-Right", "3/4 Bottom-Right", "4/4 Bottom-Left")
                 status_line2 = f"CALIBRATING -> Click desk corner {prompts[len(calib_clicks)]} (Esc to cancel)"
                 line2_color = (0, 230, 255)
             else:
-                status_line2 = "C:Calib  T:Rot90  M:Mirror  [/]:Sens  1/2/3:Oct  Space:Sound  Q:Quit"
+                status_line2 = "A:MicGate  [/]:Sens  1/2/3:Oct  C:Calib  T:Rot90  M:Mirror  Space:Sound  Q:Quit"
                 line2_color = (185, 195, 210)
 
-            cv2.putText(vis, status_line1, (12, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.56, (240, 245, 255), 1, cv2.LINE_AA)
-            cv2.putText(vis, status_line2, (12, 46), cv2.FONT_HERSHEY_SIMPLEX, 0.48, line2_color, 1, cv2.LINE_AA)
+            cv2.putText(vis, status_line1, (10, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.52, (240, 245, 255), 1, cv2.LINE_AA)
+            cv2.putText(vis, status_line2, (10, 48), cv2.FONT_HERSHEY_SIMPLEX, 0.44, line2_color, 1, cv2.LINE_AA)
+
+            # Live acoustic tap transient meter at top-right
+            if acoustic_enabled:
+                bar_w = 130
+                bar_x0 = vis.shape[1] - bar_w - 14
+                bar_y0, bar_y1 = 8, 24
+                cv2.rectangle(vis, (bar_x0, bar_y0), (bar_x0 + bar_w, bar_y1), (45, 50, 62), -1)
+                fill_frac = min(1.0, acoustic_gate.live_meter / 1.5)
+                fill_w = int(round(fill_frac * bar_w))
+                tap_flash = (now - last_tap_flash_t) < 0.12
+                bar_col = (0, 255, 255) if tap_flash else ((0, 230, 120) if acoustic_gate.live_meter >= 1.0 else (90, 180, 240))
+                if fill_w > 0:
+                    cv2.rectangle(vis, (bar_x0, bar_y0), (bar_x0 + fill_w, bar_y1), bar_col, -1)
+                # Threshold marker at meter == 1.0 (2/3 of bar width)
+                thresh_x = bar_x0 + int(round((1.0 / 1.5) * bar_w))
+                cv2.line(vis, (thresh_x, bar_y0 - 2), (thresh_x, bar_y1 + 2), (255, 255, 255), 2)
+                if tap_flash:
+                    cv2.putText(vis, "TAP!", (bar_x0 - 46, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.52, (0, 255, 255), 2, cv2.LINE_AA)
 
             cv2.imshow(win_name, vis)
             key = cv2.waitKey(1) & 0xFF
@@ -496,12 +532,26 @@ def main() -> int:
             elif key in (ord("f"), ord("F")):
                 rotate_deg = (rotate_deg + 180) % 360
                 calibration.rotate_deg = rotate_deg
+            elif key in (ord("a"), ord("A")):
+                if acoustic_enabled:
+                    acoustic_enabled = False
+                    acoustic_gate.stop()
+                    print("[Mode] Switched to Pure-Vision Tap Mode.")
+                else:
+                    acoustic_enabled = acoustic_gate.start()
+                    print(f"[Mode] Acoustic Desk-Tap Gate: {'ON' if acoustic_enabled else 'UNAVAILABLE'}")
             elif key == ord("["):
-                tap_cfg.strike_vel_threshold = max(0.45, round(tap_cfg.strike_vel_threshold - 0.12, 2))
-                tap_cfg.min_drop_delta = max(0.035, round(tap_cfg.min_drop_delta - 0.008, 3))
+                if acoustic_enabled:
+                    acoustic_cfg.abs_energy_threshold = max(0.0008, round(acoustic_cfg.abs_energy_threshold * 0.80, 5))
+                else:
+                    tap_cfg.strike_vel_threshold = max(0.45, round(tap_cfg.strike_vel_threshold - 0.12, 2))
+                    tap_cfg.min_drop_delta = max(0.035, round(tap_cfg.min_drop_delta - 0.008, 3))
             elif key == ord("]"):
-                tap_cfg.strike_vel_threshold = min(3.50, round(tap_cfg.strike_vel_threshold + 0.12, 2))
-                tap_cfg.min_drop_delta = min(0.220, round(tap_cfg.min_drop_delta + 0.008, 3))
+                if acoustic_enabled:
+                    acoustic_cfg.abs_energy_threshold = min(0.0500, round(acoustic_cfg.abs_energy_threshold * 1.25, 5))
+                else:
+                    tap_cfg.strike_vel_threshold = min(3.50, round(tap_cfg.strike_vel_threshold + 0.12, 2))
+                    tap_cfg.min_drop_delta = min(0.220, round(tap_cfg.min_drop_delta + 0.008, 3))
             elif key in (ord("1"), ord("2"), ord("3")):
                 octaves = int(chr(key))
                 start_midi = 48 if octaves == 3 else 60
@@ -512,6 +562,7 @@ def main() -> int:
                 if not args.no_audio:
                     play_demo_arpeggio(synth)
     finally:
+        acoustic_gate.stop()
         synth.stop()
         tracker.close()
         udp.close()

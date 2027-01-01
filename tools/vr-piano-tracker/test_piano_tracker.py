@@ -8,6 +8,7 @@ from typing import List, Tuple
 import numpy as np
 import pytest
 
+from acoustic_gate import AcousticGateConfig, AcousticTapEvent, AcousticTapGate
 from hand_tracker import MediaPipeHandTracker
 from piano_layout import DeskCalibration, PianoLayout, midi_to_name
 from piano_synth import PianoSynth
@@ -171,6 +172,52 @@ def test_tap_detector_hover_with_z_jitter_does_not_false_trigger() -> None:
         all_events.extend(detector.update([hand], t))
 
     assert not any(e.event_type == "note_on" for e in all_events)
+
+
+def test_acoustic_gate_detects_wood_tap_and_ignores_ambient() -> None:
+    gate = AcousticTapGate(AcousticGateConfig(abs_energy_threshold=0.003))
+    rng = np.random.default_rng(7)
+
+    # 20 frames of quiet ambient noise -> zero triggers
+    for i in range(20):
+        ambient = rng.normal(0.0, 0.0004, size=256).astype(np.float32)
+        ev = gate.process_samples(ambient, i * 0.006)
+        assert ev is None
+
+    # Crisp wooden-desk transient click -> triggers immediately
+    click = rng.normal(0.0, 0.0004, size=256).astype(np.float32)
+    click[40:56] += np.array([0.04, -0.05, 0.06, -0.045, 0.035, -0.03, 0.02, -0.015] * 2, dtype=np.float32)
+    ev = gate.process_samples(click, 0.20)
+    assert ev is not None
+    assert 60 <= ev.midi_velocity <= 127
+
+
+def test_acoustic_gated_fusion_zero_hover_and_exact_finger_pick() -> None:
+    layout = PianoLayout(start_midi=60, num_octaves=1)
+    calib = DeskCalibration([(20.0, 480.0), (700.0, 480.0), (700.0, 865.0), (20.0, 865.0)])
+    detector = BareHandTapDetector(layout, calib, TapDetectorConfig())
+
+    c4_x, c4_y = calib.kb_to_img(0.5 / 8.0, 0.75)
+    e4_x, e4_y = calib.kb_to_img(2.5 / 8.0, 0.75)
+
+    # Even with huge visual dip, ZERO notes fire when no acoustic tap occurs
+    for i in range(10):
+        hand = _make_hand((c4_x, c4_y - 30 + i * 5), wrist_xy=(c4_x, c4_y + 130), mcp_xy=(c4_x, c4_y + 40), index_mcp_xy=(c4_x, c4_y + 40))
+        hand.landmarks_px[12] = (e4_x, e4_y, 0.0)  # Middle finger resting still over E4
+        hand.landmarks_px[9] = (e4_x, e4_y + 40, 0.0)
+        evs = detector.update([hand], i / 60.0, acoustic_taps=[], acoustic_gate_enabled=True)
+        assert not any(e.event_type == "note_on" for e in evs)
+
+    # Now acoustic tap arrives while index finger dipped on C4 -> fires ONLY C4 with tap loudness
+    tap = AcousticTapEvent(timestamp=10 / 60.0, strength=2.0, energy=0.012, midi_velocity=104)
+    hand = _make_hand((c4_x, c4_y + 20), wrist_xy=(c4_x, c4_y + 130), mcp_xy=(c4_x, c4_y + 40), index_mcp_xy=(c4_x, c4_y + 40))
+    hand.landmarks_px[12] = (e4_x, e4_y, 0.0)
+    hand.landmarks_px[9] = (e4_x, e4_y + 40, 0.0)
+    evs = detector.update([hand], 10 / 60.0, acoustic_taps=[tap], acoustic_gate_enabled=True)
+    on_evs = [e for e in evs if e.event_type == "note_on"]
+    assert len(on_evs) == 1
+    assert on_evs[0].midi_note == 60
+    assert on_evs[0].velocity == 104
 
 
 def test_piano_synth_offline_polyphony_and_release() -> None:

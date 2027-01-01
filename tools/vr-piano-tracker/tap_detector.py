@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import math
+from collections import deque
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Deque, Dict, List, Optional, Sequence, Tuple
 
 from piano_layout import DeskCalibration, PianoKey, PianoLayout
 
@@ -95,6 +96,8 @@ class _FingerTracker:
     # Tracks the recent highest (most raised / smallest drop) rest posture for this finger
     rest_rel_drop: Optional[float] = None
     down_streak: int = 0
+    # Recent (timestamp, strike_vel, drop_delta) history for acoustic-tap finger selection
+    recent_motion: Deque[Tuple[float, float, float]] = field(default_factory=lambda: deque(maxlen=12))
     pressed_midi: Optional[int] = None
     press_rel_drop: float = 0.0
     press_time: float = -1.0
@@ -205,11 +208,29 @@ class BareHandTapDetector:
         self.active_notes[key.midi_note] = prev_count + 1
         events.append(NoteEvent("note_on", key.midi_note, midi_vel, tr.finger_id, u, v, timestamp))
 
-    def update(self, hands: Sequence[HandObservation], timestamp: float) -> List[NoteEvent]:
+    def _recent_tap_score(self, tr: _FingerTracker, now: float, window_sec: float = 0.12) -> float:
+        best_vel = 0.0
+        best_drop = 0.0
+        for ts, vel, drop in tr.recent_motion:
+            if (now - ts) <= window_sec:
+                if vel > best_vel:
+                    best_vel = vel
+                if drop > best_drop:
+                    best_drop = drop
+        return best_vel + 4.5 * best_drop
+
+    def update(
+        self,
+        hands: Sequence[HandObservation],
+        timestamp: float,
+        acoustic_taps: Optional[Sequence[object]] = None,
+        acoustic_gate_enabled: bool = False,
+    ) -> List[NoteEvent]:
         events: List[NoteEvent] = []
         self.hovered_notes.clear()
         self.debug_states.clear()
         seen_ids: set[str] = set()
+        candidates_for_acoustic: List[Tuple[float, _FingerTracker, PianoKey, float, float, float]] = []
 
         w_rel = self.config.palm_relative_weight
         w_abs = 1.0 - w_rel
@@ -280,6 +301,7 @@ class BareHandTapDetector:
                 else:
                     tr.down_streak = 0
 
+                tr.recent_motion.append((timestamp, max(0.0, strike_vel), max(0.0, drop_delta)))
                 tr.prev_px = px
                 tr.prev_py = py
                 tr.prev_rel_drop = rel_drop
@@ -290,18 +312,25 @@ class BareHandTapDetector:
                     self.hovered_notes.add(key.midi_note)
 
                 # 1. Release logic if currently pressed
+                max_hold = 0.75 if acoustic_gate_enabled else self.config.max_hold_sec
                 if tr.pressed_midi is not None:
                     lifted_vel = strike_vel < -self.config.lift_vel_threshold
                     lifted_pos = (tr.press_rel_drop - rel_drop) >= self.config.lift_drop_hysteresis
                     left_kb = key is None
                     changed_key = (key is not None) and (key.midi_note != tr.pressed_midi)
-                    timed_out = (timestamp - tr.press_time) > self.config.max_hold_sec
+                    timed_out = (timestamp - tr.press_time) > max_hold
                     if lifted_vel or lifted_pos or left_kb or changed_key or timed_out:
                         self._release_finger(tr, timestamp, u, v, events)
 
-                # 2. Strike trigger with 2-frame anti-jitter confirmation
+                # 2. Trigger logic: Acoustic-gated (zero hover false trigger) OR pure-vision fallback
                 sideways_veto = strike_vel > 0.0 and v_horiz > (strike_vel * self.config.max_sideways_ratio + 0.30)
-                if tr.pressed_midi is None and key is not None and not sideways_veto:
+                if acoustic_gate_enabled:
+                    if key is not None:
+                        sel_score = self._recent_tap_score(tr, timestamp)
+                        if sideways_veto:
+                            sel_score *= 0.25
+                        candidates_for_acoustic.append((sel_score, tr, key, rel_drop, u, v))
+                elif tr.pressed_midi is None and key is not None and not sideways_veto:
                     fast_enough = strike_vel >= self.config.strike_vel_threshold
                     dipped_enough = drop_delta >= self.config.min_drop_delta
                     consistent = tr.down_streak >= self.config.min_down_frames
@@ -326,6 +355,32 @@ class BareHandTapDetector:
                         in_keyboard=in_kb,
                     )
                 )
+
+        # Acoustic-gated fusion: only fire when microphone confirms physical wood desk tap!
+        if acoustic_gate_enabled and acoustic_taps and candidates_for_acoustic:
+            candidates_for_acoustic.sort(key=lambda item: item[0], reverse=True)
+            tap = acoustic_taps[-1]
+            tap_vel = int(getattr(tap, "midi_velocity", 96))
+            top_score = candidates_for_acoustic[0][0]
+            fired_notes: set[int] = set()
+
+            for idx, (score, tr, key, rel_drop, u, v) in enumerate(candidates_for_acoustic):
+                if key.midi_note in fired_notes:
+                    continue
+                if (timestamp - tr.last_trigger_time) < 0.065:
+                    continue
+                # Always fire the highest-scoring finger; allow 2-3 finger chords if simultaneous dip is strong
+                if idx == 0 or (top_score >= 0.40 and score >= top_score * 0.58 and idx < 3):
+                    if tr.pressed_midi is not None:
+                        self._release_finger(tr, timestamp, u, v, events)
+                    tr.pressed_midi = key.midi_note
+                    tr.press_time = timestamp
+                    tr.press_rel_drop = rel_drop
+                    tr.last_trigger_time = timestamp
+                    tr.rest_rel_drop = rel_drop
+                    self.active_notes[key.midi_note] = self.active_notes.get(key.midi_note, 0) + 1
+                    events.append(NoteEvent("note_on", key.midi_note, tap_vel, tr.finger_id, u, v, timestamp))
+                    fired_notes.add(key.midi_note)
 
         # Expire fingers that disappeared from camera view
         stale = [
