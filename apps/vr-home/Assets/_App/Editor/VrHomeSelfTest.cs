@@ -36,6 +36,11 @@ namespace HvrApps.VrHome.Editor
 
         private static void RunAllTestsCore(bool exitEditorWhenDone)
         {
+            if (!exitEditorWhenDone && !EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo())
+            {
+                return;
+            }
+
             _passed = 0;
             _failed = 0;
 
