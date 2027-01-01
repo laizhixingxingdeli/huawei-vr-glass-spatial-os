@@ -461,6 +461,9 @@ namespace HvrGlass.Core
         {
             float clampedL = Mathf.Round(Mathf.Clamp(leftDeg, 0f, 700f));
             float clampedR = Mathf.Round(Mathf.Clamp(rightDeg, 0f, 700f));
+            bool changed = !Mathf.Approximately(_cachedLeftDiopterDeg, clampedL) ||
+                           !Mathf.Approximately(_cachedRightDiopterDeg, clampedR) ||
+                           _cachedAutoDiopterBalance != autoBalance;
             _cachedLeftDiopterDeg = clampedL;
             _cachedRightDiopterDeg = clampedR;
             _cachedAutoDiopterBalance = autoBalance;
@@ -478,7 +481,10 @@ namespace HvrGlass.Core
                 });
             }
 
-            OnDiopterChanged?.Invoke(clampedL, clampedR, autoBalance);
+            if (changed)
+            {
+                OnDiopterChanged?.Invoke(clampedL, clampedR, autoBalance);
+            }
             return ok;
         }
 

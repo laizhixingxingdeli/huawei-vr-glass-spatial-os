@@ -1,19 +1,21 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
 using Debug = UnityEngine.Debug;
 
 namespace HvrGlass.Core
 {
     /// <summary>
     /// 跨应用与编辑器共享的运行时配置原子读写存储层：
-    /// - 遵循「只读默认模板 (*.json) + 本地忽略覆盖层 (*.local.json)」约定，避免运行时污染 git 跟踪配置；
-    /// - 通过进程内互斥锁 + 唯一临时文件（.{pid}.{guid}.tmp）+ MoveFileExW 原子替换消除并发写入竞态；
-    /// - 整文件序列化合并时保留未知扩展字段，并提供限频告警日志辅助实机排障。
+    /// - 遵循「只读默认模板 (*.json) + 稀疏本地覆盖层 (*.local.json)」约定，避免污染 git 跟踪配置并自动继承新模板默认值；
+    /// - 通过进程内互斥锁 + 唯一临时文件（.{pid}.{guid}.tmp）+ MoveFileExW 短退避重试消除跨进程并发读写竞态；
+    /// - 提供 64 位双文件组合哈希戳（mtime + 文件字节长度）与限频告警日志。
     /// </summary>
     public static class HvrRuntimeConfigStore
     {
@@ -21,6 +23,16 @@ namespace HvrGlass.Core
         public const float MaxPassthroughOpacity = 1.00f;
 
         public static readonly object SyncRoot = new object();
+
+        private struct CachedTemplateEntry
+        {
+            public long LastWriteTicks;
+            public long Length;
+            public string Content;
+        }
+
+        private static readonly Dictionary<string, CachedTemplateEntry> TemplateCache =
+            new Dictionary<string, CachedTemplateEntry>(StringComparer.OrdinalIgnoreCase);
 
         private static readonly Regex FlatJsonFieldRegex = new Regex(
             "\"(?<k>[^\"]+)\"\\s*:\\s*(?<v>\"(?:\\\\.|[^\"\\\\])*\"|-?\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?|true|false)",
@@ -65,6 +77,42 @@ namespace HvrGlass.Core
             return templatePath + ".local.json";
         }
 
+        public static ulong GetEffectiveConfigStamp(string templatePath, string writePath)
+        {
+            ulong stamp = 0UL;
+            try
+            {
+                if (!string.IsNullOrWhiteSpace(templatePath))
+                {
+                    var fiBase = new FileInfo(templatePath);
+                    if (fiBase.Exists && fiBase.Length >= 2)
+                    {
+                        ulong baseTicks = (ulong)fiBase.LastWriteTimeUtc.Ticks;
+                        ulong baseLen = (ulong)fiBase.Length;
+                        stamp = baseTicks ^ (baseLen * 0x9E3779B185EBCA87UL);
+                    }
+                }
+
+                if (!string.IsNullOrWhiteSpace(writePath) &&
+                    !string.Equals(templatePath, writePath, StringComparison.OrdinalIgnoreCase))
+                {
+                    var fiLocal = new FileInfo(writePath);
+                    if (fiLocal.Exists && fiLocal.Length >= 2)
+                    {
+                        ulong localTicks = (ulong)fiLocal.LastWriteTimeUtc.Ticks;
+                        ulong localLen = (ulong)fiLocal.Length;
+                        ulong localMix = localTicks ^ (localLen * 0xC2B2AE3D27D4EB4FUL);
+                        stamp ^= (localMix * 0x9E3779B97F4A7C15UL) + 0x517CC1B727220A95UL;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                LogWarningRateLimited("stamp:" + writePath, $"[HvrConfigStore] 读取配置戳失败 ({writePath})：{ex.Message}");
+            }
+            return stamp;
+        }
+
         public static DateTime GetEffectiveLastWriteUtc(string templatePath, string writePath)
         {
             DateTime latest = DateTime.MinValue;
@@ -97,42 +145,117 @@ namespace HvrGlass.Core
                 return false;
             }
 
+            for (int attempt = 0; attempt < 3; attempt++)
+            {
+                try
+                {
+                    using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                    using (var sr = new StreamReader(fs, Encoding.UTF8))
+                    {
+                        content = sr.ReadToEnd();
+                        return true;
+                    }
+                }
+                catch (IOException)
+                {
+                    if (!File.Exists(path))
+                    {
+                        return false;
+                    }
+                    if (attempt < 2)
+                    {
+                        Thread.Sleep(2 * (attempt + 1));
+                    }
+                }
+                catch
+                {
+                    return false;
+                }
+            }
+            return false;
+        }
+
+        private static bool TryReadCachedTemplateText(string templatePath, out string content)
+        {
+            content = null;
+            if (string.IsNullOrWhiteSpace(templatePath))
+            {
+                return false;
+            }
+
             try
             {
-                using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
-                using (var sr = new StreamReader(fs, Encoding.UTF8))
+                var fi = new FileInfo(templatePath);
+                if (!fi.Exists)
                 {
-                    content = sr.ReadToEnd();
+                    TemplateCache.Remove(templatePath);
+                    return false;
+                }
+
+                long ticks = fi.LastWriteTimeUtc.Ticks;
+                long len = fi.Length;
+                if (TemplateCache.TryGetValue(templatePath, out CachedTemplateEntry cached) &&
+                    cached.LastWriteTicks == ticks &&
+                    cached.Length == len &&
+                    cached.Content != null)
+                {
+                    content = cached.Content;
+                    return true;
+                }
+
+                if (TryReadSharedText(templatePath, out string fresh) && fresh != null)
+                {
+                    TemplateCache[templatePath] = new CachedTemplateEntry
+                    {
+                        LastWriteTicks = ticks,
+                        Length = len,
+                        Content = fresh
+                    };
+                    content = fresh;
                     return true;
                 }
             }
             catch
             {
-                return false;
+                return TryReadSharedText(templatePath, out content);
             }
+
+            return false;
         }
 
         public static bool TryReadEffectiveJson(string templatePath, string writePath, out string mergedJson)
         {
             lock (SyncRoot)
             {
-                bool hasTemplate = TryReadSharedText(templatePath, out string templateJson) &&
-                                   !string.IsNullOrWhiteSpace(templateJson);
                 bool samePath = string.Equals(templatePath, writePath, StringComparison.OrdinalIgnoreCase);
-                bool hasOverride = !samePath &&
-                                   TryReadSharedText(writePath, out string overrideJson) &&
+                bool hasTemplate = (samePath
+                                       ? TryReadSharedText(templatePath, out string templateJson)
+                                       : TryReadCachedTemplateText(templatePath, out templateJson)) &&
+                                   !string.IsNullOrWhiteSpace(templateJson);
+
+                string overrideJson = null;
+                bool overrideExists = !samePath && !string.IsNullOrWhiteSpace(writePath) && File.Exists(writePath);
+                bool hasOverride = overrideExists &&
+                                   TryReadSharedText(writePath, out overrideJson) &&
                                    !string.IsNullOrWhiteSpace(overrideJson);
+
+                if (overrideExists && overrideJson == null)
+                {
+                    LogWarningRateLimited("read_ov:" + writePath,
+                        $"[HvrConfigStore] 读取本地覆盖配置失败 ({writePath})，拒绝回退模板以保护用户设置。");
+                    mergedJson = null;
+                    return false;
+                }
 
                 if (hasTemplate && hasOverride)
                 {
-                    TryReadSharedText(writePath, out string ov);
-                    mergedJson = OverlayFlatJsonFields(templateJson, ov);
+                    mergedJson = OverlayFlatJsonFields(templateJson, overrideJson);
                     return true;
                 }
                 if (hasOverride)
                 {
-                    TryReadSharedText(writePath, out mergedJson);
-                    return !string.IsNullOrWhiteSpace(mergedJson);
+                    mergedJson = overrideJson;
+                    return true;
                 }
                 if (hasTemplate)
                 {
@@ -192,6 +315,54 @@ namespace HvrGlass.Core
             return result;
         }
 
+        public static string BuildSparseOverrideJson(string templateJson, string effectiveJson)
+        {
+            if (string.IsNullOrWhiteSpace(templateJson) || string.IsNullOrWhiteSpace(effectiveJson))
+            {
+                return effectiveJson ?? "{\n}\n";
+            }
+
+            var baseMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            MatchCollection baseMatches = FlatJsonFieldRegex.Matches(templateJson);
+            for (int i = 0; i < baseMatches.Count; i++)
+            {
+                Match m = baseMatches[i];
+                string k = m.Groups["k"].Value;
+                if (!string.IsNullOrEmpty(k))
+                {
+                    baseMap[k] = m.Groups["v"].Value;
+                }
+            }
+
+            var sb = new StringBuilder(256);
+            sb.Append("{\n");
+            bool first = true;
+            var emitted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            MatchCollection curMatches = FlatJsonFieldRegex.Matches(effectiveJson);
+            for (int i = 0; i < curMatches.Count; i++)
+            {
+                Match m = curMatches[i];
+                string k = m.Groups["k"].Value;
+                string v = m.Groups["v"].Value;
+                if (string.IsNullOrEmpty(k) || !emitted.Add(k))
+                {
+                    continue;
+                }
+
+                if (baseMap.TryGetValue(k, out string baseVal) && JsonLiteralsEquivalent(baseVal, v))
+                {
+                    continue;
+                }
+
+                if (!first) sb.Append(",\n");
+                first = false;
+                sb.Append("    \"").Append(k).Append("\": ").Append(FormatCleanJsonLiteral(v));
+            }
+            if (!first) sb.Append('\n');
+            sb.Append("}\n");
+            return sb.ToString();
+        }
+
         public static bool UpdateJsonAtomic(string templatePath, string writePath, Func<string, string> mutator)
         {
             if (mutator == null || string.IsNullOrWhiteSpace(writePath))
@@ -210,7 +381,16 @@ namespace HvrGlass.Core
                 {
                     return false;
                 }
-                return TryWriteAtomicText(writePath, updated);
+
+                string toWrite = updated;
+                bool samePath = string.Equals(templatePath, writePath, StringComparison.OrdinalIgnoreCase);
+                if (!samePath &&
+                    TryReadCachedTemplateText(templatePath, out string templateJson) &&
+                    !string.IsNullOrWhiteSpace(templateJson))
+                {
+                    toWrite = BuildSparseOverrideJson(templateJson, updated);
+                }
+                return TryWriteAtomicText(writePath, toWrite);
             }
         }
 
@@ -223,13 +403,28 @@ namespace HvrGlass.Core
 
             lock (SyncRoot)
             {
+                bool samePath = string.Equals(templatePath, writePath, StringComparison.OrdinalIgnoreCase);
+                bool anyExisting = (!samePath && !string.IsNullOrWhiteSpace(templatePath) && File.Exists(templatePath)) ||
+                                   (!string.IsNullOrWhiteSpace(writePath) && File.Exists(writePath));
+
                 string payload = serializedTypedJson;
-                if (TryReadEffectiveJson(templatePath, writePath, out string existing) &&
-                    !string.IsNullOrWhiteSpace(existing))
+                if (anyExisting)
                 {
+                    if (!TryReadEffectiveJson(templatePath, writePath, out string existing) || string.IsNullOrWhiteSpace(existing))
+                    {
+                        return false;
+                    }
                     payload = OverlayFlatJsonFields(existing, serializedTypedJson);
                 }
-                return TryWriteAtomicText(writePath, payload);
+
+                string toWrite = payload;
+                if (!samePath &&
+                    TryReadCachedTemplateText(templatePath, out string templateJson) &&
+                    !string.IsNullOrWhiteSpace(templateJson))
+                {
+                    toWrite = BuildSparseOverrideJson(templateJson, payload);
+                }
+                return TryWriteAtomicText(writePath, toWrite);
             }
         }
 
@@ -260,9 +455,16 @@ namespace HvrGlass.Core
 
                     File.WriteAllText(tmp, content, new UTF8Encoding(false));
 #if UNITY_STANDALONE_WIN || UNITY_EDITOR_WIN
-                    if (MoveFileExW(tmp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+                    for (int attempt = 0; attempt < 4; attempt++)
                     {
-                        return true;
+                        if (MoveFileExW(tmp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+                        {
+                            return true;
+                        }
+                        if (attempt < 3)
+                        {
+                            Thread.Sleep(4 * (attempt + 1));
+                        }
                     }
 #endif
                     File.Copy(tmp, path, true);
@@ -301,6 +503,57 @@ namespace HvrGlass.Core
                 LastWarnTicks[key] = now;
             }
             Debug.LogWarning(message);
+        }
+
+        private static bool JsonLiteralsEquivalent(string a, string b)
+        {
+            if (string.Equals(a, b, StringComparison.Ordinal)) return true;
+            if (string.IsNullOrEmpty(a) || string.IsNullOrEmpty(b)) return false;
+
+            bool aStr = a[0] == '"';
+            bool bStr = b[0] == '"';
+            if (aStr || bStr)
+            {
+                return aStr && bStr && string.Equals(a, b, StringComparison.Ordinal);
+            }
+
+            if (bool.TryParse(a, out bool ba) && bool.TryParse(b, out bool bb))
+            {
+                return ba == bb;
+            }
+
+            bool aIntLike = a.IndexOf('.') < 0 && a.IndexOf('e') < 0 && a.IndexOf('E') < 0;
+            bool bIntLike = b.IndexOf('.') < 0 && b.IndexOf('e') < 0 && b.IndexOf('E') < 0;
+            if (aIntLike && bIntLike &&
+                long.TryParse(a, NumberStyles.Integer, CultureInfo.InvariantCulture, out long la) &&
+                long.TryParse(b, NumberStyles.Integer, CultureInfo.InvariantCulture, out long lb))
+            {
+                return la == lb;
+            }
+
+            if (float.TryParse(a, NumberStyles.Float, CultureInfo.InvariantCulture, out float fa) &&
+                float.TryParse(b, NumberStyles.Float, CultureInfo.InvariantCulture, out float fb))
+            {
+                float scale = Math.Max(1f, Math.Max(Math.Abs(fa), Math.Abs(fb)));
+                return Math.Abs(fa - fb) <= 1e-6f * scale;
+            }
+
+            return false;
+        }
+
+        private static string FormatCleanJsonLiteral(string rawLiteral)
+        {
+            if (string.IsNullOrEmpty(rawLiteral) || rawLiteral[0] == '"' || rawLiteral.Length <= 10)
+            {
+                return rawLiteral;
+            }
+
+            if ((rawLiteral.IndexOf('.') >= 0 || rawLiteral.IndexOf('e') >= 0 || rawLiteral.IndexOf('E') >= 0) &&
+                float.TryParse(rawLiteral, NumberStyles.Float, CultureInfo.InvariantCulture, out float fv))
+            {
+                return fv.ToString("R", CultureInfo.InvariantCulture);
+            }
+            return rawLiteral;
         }
 
         private static Regex GetOrCreateFieldRegex(string key)
