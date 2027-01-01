@@ -52,10 +52,17 @@ $CoreSources = @(
     "src\hardware\hvr_controller_tracker.cpp",
     "src\hardware\hvr_imu_tracker.cpp",
     "src\compositor\hvr_display_discovery.cpp",
+    "src\compositor\hvr_d3d11_compositor_shaders.cpp",
+    "src\compositor\hvr_d3d11_compositor_output.cpp",
     "src\compositor\hvr_d3d11_compositor.cpp"
 ) | ForEach-Object { Join-Path $RuntimeRoot $_ }
 
-$RuntimeSrc = Join-Path $RuntimeRoot "src\openxr\hvr_openxr_runtime.cpp"
+$RuntimeSources = @(
+    "src\openxr\hvr_openxr_runtime.cpp",
+    "src\openxr\hvr_openxr_session.cpp",
+    "src\openxr\hvr_openxr_actions.cpp"
+) | ForEach-Object { Join-Path $RuntimeRoot $_ }
+$RuntimeSrcArgs = ($RuntimeSources | ForEach-Object { "`"$_`"" }) -join " "
 $ProbeSrc   = Join-Path $RuntimeRoot "tools\hvr_hw_probe.cpp"
 $TestSrc    = Join-Path $RuntimeRoot "tests\hvr_runtime_tests.cpp"
 
@@ -87,7 +94,7 @@ cl.exe $CommonFlags /MP /c /Fo"$ObjDir\\" $CoreSrcArgs
 if errorlevel 1 exit /b 1
 
 echo [2/4] Linking hvr_openxr_runtime.dll...
-cl.exe $CommonFlags /LD "$RuntimeSrc" $CoreObjArgs /Fo"$ObjDir\\" /Fe"$OutDll" /link $LinkPerfFlags /DEF:"$DefFile" $Libs
+cl.exe $CommonFlags /MP /LD $RuntimeSrcArgs $CoreObjArgs /Fo"$ObjDir\\" /Fe"$OutDll" /link $LinkPerfFlags /DEF:"$DefFile" $Libs
 if errorlevel 1 exit /b 1
 
 echo [3/4] Building hvr-hw-probe.exe...
