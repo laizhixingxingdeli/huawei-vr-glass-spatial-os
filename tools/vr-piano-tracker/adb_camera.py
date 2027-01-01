@@ -41,18 +41,24 @@ def list_adb_devices() -> list[str]:
     if not adb:
         return []
     try:
-        res = subprocess.run([adb, "devices"], capture_output=True, text=True, timeout=15)
-        if res.returncode != 0:
-            return []
-        serials = []
-        for line in res.stdout.splitlines():
-            line = line.strip()
-            if not line or line.startswith("List of devices") or line.startswith("*"):
-                continue
-            parts = line.split()
-            if len(parts) >= 2 and parts[1] == "device":
-                serials.append(parts[0])
-        return serials
+        subprocess.run([adb, "start-server"], capture_output=True, text=True, timeout=15)
+        for attempt in range(3):
+            res = subprocess.run([adb, "devices"], capture_output=True, text=True, timeout=15)
+            if res.returncode != 0:
+                return []
+            serials = []
+            for line in res.stdout.splitlines():
+                line = line.strip()
+                if not line or line.startswith("List of devices") or line.startswith("*"):
+                    continue
+                parts = line.split()
+                if len(parts) >= 2 and parts[1] == "device":
+                    serials.append(parts[0])
+            if serials:
+                return serials
+            if attempt < 2:
+                time.sleep(0.4)
+        return []
     except Exception as exc:
         print(f"[AdbCamera] adb devices error: {exc}")
         return []

@@ -155,10 +155,17 @@ class DeskCalibration:
     # Canonical unit rectangle: Top-Left, Top-Right, Bottom-Right, Bottom-Left
     UNIT_QUAD = ((0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0))
 
-    def __init__(self, corners_px: Sequence[Tuple[float, float]]) -> None:
+    def __init__(
+        self,
+        corners_px: Sequence[Tuple[float, float]],
+        rotate_deg: int = 0,
+        mirror: bool = False,
+    ) -> None:
         if len(corners_px) != 4:
             raise ValueError("DeskCalibration requires 4 corners: TL, TR, BR, BL")
         self.corners_px: List[Tuple[float, float]] = [(float(x), float(y)) for x, y in corners_px]
+        self.rotate_deg: int = int(rotate_deg) % 360
+        self.mirror: bool = bool(mirror)
         self.h_img_to_kb = compute_homography(self.corners_px, self.UNIT_QUAD)
         self.h_kb_to_img = np.linalg.inv(self.h_img_to_kb)
         if abs(self.h_kb_to_img[2, 2]) > 1e-12:
@@ -197,7 +204,11 @@ class DeskCalibration:
 
     def save(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
-        payload = {"corners_px": self.corners_px}
+        payload = {
+            "corners_px": self.corners_px,
+            "rotate_deg": self.rotate_deg,
+            "mirror": self.mirror,
+        }
         path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
 
     @classmethod
@@ -208,7 +219,11 @@ class DeskCalibration:
             data = json.loads(path.read_text(encoding="utf-8"))
             corners = data.get("corners_px")
             if isinstance(corners, list) and len(corners) == 4:
-                return cls([(float(p[0]), float(p[1])) for p in corners])
+                return cls(
+                    [(float(p[0]), float(p[1])) for p in corners],
+                    rotate_deg=int(data.get("rotate_deg", 0)),
+                    mirror=bool(data.get("mirror", False)),
+                )
         except Exception:
             return None
         return None

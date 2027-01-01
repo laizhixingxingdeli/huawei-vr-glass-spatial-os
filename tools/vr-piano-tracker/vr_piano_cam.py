@@ -278,9 +278,28 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--start-midi", type=int, default=60, help="Lowest MIDI note (60=C4, 48=C3)")
     parser.add_argument("--mirror", action="store_true", help="Mirror image horizontally")
     parser.add_argument("--flip180", action="store_true", help="Rotate image 180 degrees")
+    parser.add_argument("--rotate", type=int, default=None, choices=(0, 90, 180, 270), help="Clockwise rotation in degrees")
     parser.add_argument("--udp-port", type=int, default=28765, help="Localhost UDP broadcast port for Unity")
     parser.add_argument("--no-audio", action="store_true", help="Disable local synthesizer output")
     return parser.parse_args()
+
+
+def _apply_orientation(frame: np.ndarray, rotate_deg: int, mirror: bool) -> np.ndarray:
+    deg = rotate_deg % 360
+    if deg == 90:
+        frame = cv2.rotate(frame, cv2.ROTATE_90_CLOCKWISE)
+    elif deg == 180:
+        frame = cv2.rotate(frame, cv2.ROTATE_180)
+    elif deg == 270:
+        frame = cv2.rotate(frame, cv2.ROTATE_90_COUNTERCLOCKWISE)
+    if mirror:
+        frame = cv2.flip(frame, 1)
+    return frame
+
+
+def _fit_window_size(fw: int, fh: int, max_w: int = 1280, max_h: int = 860) -> Tuple[int, int]:
+    scale = min(1.0, max_w / max(1, fw), max_h / max(1, fh))
+    return max(320, int(round(fw * scale))), max(240, int(round(fh * scale)))
 
 
 def main() -> int:
@@ -295,6 +314,7 @@ def main() -> int:
     if cap is None:
         print(
             "\n[ERROR] No usable camera found.\n"
+            "  - Android USB (zero-app): enable USB Debugging and plug USB -> run with '--source adb'\n"
             "  - Android 14+ Webcam: plug USB -> switch USB mode to 'Webcam', then run again.\n"
             "  - DroidCam USB: open DroidCam on phone + USB Debugging -> run with '--source droidcam-usb'\n"
             "  - IP Webcam USB: open IP Webcam on phone + USB Debugging -> run with '--source ipwebcam-usb'\n"
@@ -308,9 +328,26 @@ def main() -> int:
         cap.release()
         return 1
 
-    fh, fw = first_frame.shape[:2]
+    loaded_calib = DeskCalibration.load(CALIB_PATH)
+    if args.rotate is not None:
+        rotate_deg = args.rotate
+    elif args.flip180:
+        rotate_deg = 180
+    elif loaded_calib is not None:
+        rotate_deg = loaded_calib.rotate_deg
+    else:
+        rotate_deg = 0
+
+    mirror = True if args.mirror else (loaded_calib.mirror if loaded_calib is not None else False)
+
+    oriented_first = _apply_orientation(first_frame, rotate_deg, mirror)
+    fh, fw = oriented_first.shape[:2]
+
     layout = PianoLayout(start_midi=args.start_midi, num_octaves=args.octaves)
-    calibration = DeskCalibration.load(CALIB_PATH) or DeskCalibration.default_for_frame(fw, fh)
+    calibration = loaded_calib or DeskCalibration.default_for_frame(fw, fh)
+    calibration.rotate_deg = rotate_deg
+    calibration.mirror = mirror
+
     tap_cfg = TapDetectorConfig()
     detector = BareHandTapDetector(layout, calibration, tap_cfg)
     tracker = MediaPipeHandTracker(num_hands=2)
@@ -319,14 +356,13 @@ def main() -> int:
     if not args.no_audio:
         synth.start()
 
-    mirror = args.mirror
-    flip180 = args.flip180
     calibrating = False
     calib_clicks: List[Tuple[int, int]] = []
 
-    win_name = "VR Piano Stage 1 - Bare-Hand Desk Tracker (C:Calibrate M:Mirror F:180 Space:TestAudio Q:Quit)"
+    win_name = "VR Piano Stage 1 - Bare-Hand Desk Tracker (C:Calibrate T:Rotate90 M:Mirror Space:TestAudio Q:Quit)"
     cv2.namedWindow(win_name, cv2.WINDOW_NORMAL)
-    cv2.resizeWindow(win_name, min(1280, fw), min(720, fh))
+    ww, wh = _fit_window_size(fw, fh)
+    cv2.resizeWindow(win_name, ww, wh)
 
     def on_mouse(event, x, y, flags, param) -> None:  # noqa: ANN001
         nonlocal calibrating, calibration, calib_clicks
@@ -335,7 +371,7 @@ def main() -> int:
         calib_clicks.append((x, y))
         print(f"[Calib] Corner {len(calib_clicks)}/4: ({x}, {y})")
         if len(calib_clicks) == 4:
-            calibration = DeskCalibration(calib_clicks)
+            calibration = DeskCalibration(calib_clicks, rotate_deg=rotate_deg, mirror=mirror)
             calibration.save(CALIB_PATH)
             detector.calibration = calibration
             detector.reset()
@@ -346,8 +382,8 @@ def main() -> int:
     cv2.setMouseCallback(win_name, on_mouse)
 
     print(
-        f"\n[VR Piano Stage 1] Running on {source_desc} ({fw}x{fh}) | UDP 127.0.0.1:{args.udp_port}\n"
-        "  Keys: [C] 4-point Desk Calibrate | [M] Mirror | [F] Flip 180 | "
+        f"\n[VR Piano Stage 1] Running on {source_desc} ({fw}x{fh} rot={rotate_deg}) | UDP 127.0.0.1:{args.udp_port}\n"
+        "  Keys: [C] 4-point Desk Calibrate | [T] Rotate 90 | [M] Mirror | [F] Flip 180 | "
         "[ / ] Sensitivity | [1/2/3] Octaves | [Space] Audio Test | [R] Reset Calib | [Q] Quit\n"
     )
 
@@ -361,10 +397,7 @@ def main() -> int:
                 time.sleep(0.005)
                 continue
 
-            if flip180:
-                frame = cv2.rotate(frame, cv2.ROTATE_180)
-            if mirror:
-                frame = cv2.flip(frame, 1)
+            frame = _apply_orientation(frame, rotate_deg, mirror)
 
             now = time.perf_counter()
             dt = max(1e-4, now - t_prev)
@@ -405,7 +438,7 @@ def main() -> int:
                 status_line2 = f"CALIBRATING -> Click desk corner {prompts[len(calib_clicks)]} (Esc to cancel)"
                 line2_color = (0, 230, 255)
             else:
-                status_line2 = "C:Calibrate  M:Mirror  F:Flip180  [/]:Sensitivity  1/2/3:Octaves  Space:TestSound  Q:Quit"
+                status_line2 = "C:Calib  T:Rot90  M:Mirror  [/]:Sens  1/2/3:Oct  Space:Sound  Q:Quit"
                 line2_color = (185, 195, 210)
 
             cv2.putText(vis, status_line1, (12, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.56, (240, 245, 255), 1, cv2.LINE_AA)
@@ -427,13 +460,28 @@ def main() -> int:
                 print("[Calib] Click 4 corners on desk: Top-Left -> Top-Right -> Bottom-Right -> Bottom-Left")
             elif key in (ord("r"), ord("R")):
                 calibration = DeskCalibration.default_for_frame(vis.shape[1], vis.shape[0])
+                calibration.rotate_deg = rotate_deg
+                calibration.mirror = mirror
                 detector.calibration = calibration
                 detector.reset()
                 print("[Calib] Reset to default trapezoid.")
             elif key in (ord("m"), ord("M")):
                 mirror = not mirror
+                calibration.mirror = mirror
+            elif key in (ord("t"), ord("T")):
+                rotate_deg = (rotate_deg + 90) % 360
+                next_frame = _apply_orientation(first_frame, rotate_deg, mirror)
+                nh, nw = next_frame.shape[:2]
+                calibration = DeskCalibration.default_for_frame(nw, nh)
+                calibration.rotate_deg = rotate_deg
+                calibration.mirror = mirror
+                detector.calibration = calibration
+                detector.reset()
+                ww, wh = _fit_window_size(nw, nh)
+                cv2.resizeWindow(win_name, ww, wh)
             elif key in (ord("f"), ord("F")):
-                flip180 = not flip180
+                rotate_deg = (rotate_deg + 180) % 360
+                calibration.rotate_deg = rotate_deg
             elif key == ord("["):
                 tap_cfg.strike_vel_threshold = max(0.45, round(tap_cfg.strike_vel_threshold - 0.1, 2))
             elif key == ord("]"):
