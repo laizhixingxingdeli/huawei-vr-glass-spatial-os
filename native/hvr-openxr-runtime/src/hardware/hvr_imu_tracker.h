@@ -4,6 +4,8 @@
 #include "../core/hvr_config.h"
 #include "../core/hvr_math.h"
 #include "hvr_controller_tracker.h"
+#include "hvr_cv10_buttons.h"
+#include "hvr_factory_calibration.h"
 #include "hvr_hid_transport.h"
 #include "hvr_slam_plugin.h"
 #include "hvr_stereo_vio.h"
@@ -107,9 +109,18 @@ private:
     HidTransport hid_;
     UvcStereoCamera uvc_;
     SlamPluginHost slam_;
+    StereoRigCalibration rig_calib_{};
+    PoseRingBuffer head_pose_ring_;
     StereoVioTracker stereo_vio_;
     HvrControllerTracker controller_tracker_;
+    HvrCv10ButtonMonitor cv10_buttons_;
     MadgwickAhrs ahrs_;
+
+    std::atomic<bool> mag_yaw_locked_{false};
+    std::atomic<uint8_t> last_mag_accuracy_{0};
+    mutable std::mutex calib_meta_mutex_;
+    std::string calib_source_label_ = "default_kb4";
+    std::string calib_flash_hash_;
 
     std::string telemetry_path_;
     int last_recenter_nonce_ = 0;

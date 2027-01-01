@@ -259,6 +259,9 @@ void ProbeControllersLive(int duration_seconds, bool test_haptic) {
     HvrHidProtocolConfig cfg{};
     std::string cfg_path = ResolveConfigFile("HVR_HID_PROTOCOL", "hvr_hid_protocol.json");
     LoadEffectiveHidProtocolConfig(cfg_path, cfg);
+    if (test_haptic) {
+        cfg.enable_controller_haptics = true;
+    }
 
     HvrHeadsetTracker tracker;
     tracker.Start(cfg, 1.25f);
@@ -287,19 +290,21 @@ void ProbeControllersLive(int duration_seconds, bool test_haptic) {
 
         if ((tick % 2) == 0) {
             std::printf("  [t=%.1fs] HID=%llu UVC_IR=%llu Blobs(L=%u,R=%u) MaxPx(%u,%u) | "
-                        "L[conn=%d imu=%d 6dof=%d leds=%u bat=%u%% trig=%.2f grip=%.2f joy=(%+.2f,%+.2f) btn=0x%02X pos=(%+.2f,%+.2f,%+.2f)] | "
-                        "R[conn=%d imu=%d 6dof=%d leds=%u bat=%u%% trig=%.2f grip=%.2f joy=(%+.2f,%+.2f) btn=0x%02X pos=(%+.2f,%+.2f,%+.2f)]\n",
+                        "L[conn=%d imu=%d 6dof=%d leds=%u rms=%.1fpx bat=%u%%%s trig=%.2f grip=%.2f joy=(%+.2f,%+.2f) btn=0x%02X pos=(%+.2f,%+.2f,%+.2f)] | "
+                        "R[conn=%d imu=%d 6dof=%d leds=%u rms=%.1fpx bat=%u%%%s trig=%.2f grip=%.2f joy=(%+.2f,%+.2f) btn=0x%02X pos=(%+.2f,%+.2f,%+.2f)]\n",
                         static_cast<double>(now - t0) * 1e-9,
                         static_cast<unsigned long long>(tracker.HidPacketCount()),
                         static_cast<unsigned long long>(vs.ir_controller_frames),
                         cs.ir_blobs_left_cam, cs.ir_blobs_right_cam,
                         static_cast<unsigned>(cs.ir_max_luma_left_cam), static_cast<unsigned>(cs.ir_max_luma_right_cam),
                         stL.connected, cs.imu_active[0] ? 1 : 0, cs.optical_6dof_active[0] ? 1 : 0,
-                        cs.matched_ir_leds[0], stL.battery_percent, stL.trigger, stL.grip,
+                        cs.matched_ir_leds[0], cs.pnp_reproj_rms_px[0], stL.battery_percent, cs.low_battery[0] ? "(LOW)" : "",
+                        stL.trigger, stL.grip,
                         stL.thumbstick_x, stL.thumbstick_y, stL.buttons_mask,
                         stL.pose.position.x, stL.pose.position.y, stL.pose.position.z,
                         stR.connected, cs.imu_active[1] ? 1 : 0, cs.optical_6dof_active[1] ? 1 : 0,
-                        cs.matched_ir_leds[1], stR.battery_percent, stR.trigger, stR.grip,
+                        cs.matched_ir_leds[1], cs.pnp_reproj_rms_px[1], stR.battery_percent, cs.low_battery[1] ? "(LOW)" : "",
+                        stR.trigger, stR.grip,
                         stR.thumbstick_x, stR.thumbstick_y, stR.buttons_mask,
                         stR.pose.position.x, stR.pose.position.y, stR.pose.position.z);
         }

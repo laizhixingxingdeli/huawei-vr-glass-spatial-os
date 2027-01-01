@@ -414,6 +414,11 @@ bool LoadHidProtocolConfig(const std::string& path, HvrHidProtocolConfig& c) {
     TryGetBool(m, "enable_stereo_vio_6dof", c.enable_stereo_vio_6dof);
     TryGetBool(m, "reclined_mode", c.reclined_mode);
     TryGetInt(m, "recenter_nonce", c.recenter_nonce);
+    TryGetBool(m, "enable_controller_haptics", c.enable_controller_haptics);
+    TryGetFloat(m, "haptics_intensity_scale", c.haptics_intensity_scale);
+    c.haptics_intensity_scale = std::clamp(c.haptics_intensity_scale, 0.10f, 1.0f);
+    TryGetBool(m, "enable_cv10_mag_yaw_lock", c.enable_cv10_mag_yaw_lock);
+    TryGetBool(m, "enable_controller_pnp_eskf", c.enable_controller_pnp_eskf);
     TryGetFloat(m, "madgwick_beta", c.madgwick_beta);
     TryGetBool(m, "auto_gyro_bias_calibration", c.auto_gyro_bias_calibration);
     TryGetBool(m, "enable_opentrack_udp", c.enable_opentrack_udp);

@@ -167,7 +167,19 @@ public:
         bias_samples_ = 0;
         bias_accum_ = {0.0f, 0.0f, 0.0f};
         initialized_ = false;
+        mag_ref_initialized_ = false;
+        mag_ref_yaw_rad_ = 0.0f;
+        mag_yaw_locked_ = false;
+        mag_yaw_bias_rad_s_ = 0.0f;
     }
+
+    void ResetMagReference() {
+        mag_ref_initialized_ = false;
+        mag_yaw_locked_ = false;
+        mag_yaw_bias_rad_s_ = 0.0f;
+    }
+
+    bool IsMagYawLocked() const { return mag_yaw_locked_; }
 
     void SetBeta(float beta) {
         beta_ = std::clamp(beta, 0.005f, 0.5f);
@@ -277,10 +289,63 @@ public:
         q_ = QuatNormalize(q_);
     }
 
+    // 9-Axis MARG Update (CV10 166g Bare-Glasses Magnetometer Yaw Lock):
+    // Decoupled horizontal compass projection keeps pitch/roll 100% immune to magnetic dip errors
+    // while eliminating long-term gyro yaw drift when mag_accuracy >= 2 and field norm is in [15, 95] uT.
+    void UpdateMarg(
+        float gx, float gy, float gz,
+        float ax, float ay, float az,
+        float mx, float my, float mz,
+        uint8_t mag_accuracy,
+        float dt) {
+        UpdateImu(gx, gy, gz, ax, ay, az, dt);
+        if (mag_accuracy < 2) {
+            mag_yaw_locked_ = false;
+            return;
+        }
+        float m_norm = std::sqrt(mx * mx + my * my + mz * mz);
+        if (!std::isfinite(m_norm) || m_norm < 15.0f || m_norm > 95.0f) {
+            mag_yaw_locked_ = false;
+            return;
+        }
+        HvrVec3 m_world = QuatRotateVec3(q_, {mx, my, mz});
+        float horiz_norm = std::sqrt(m_world.x * m_world.x + m_world.z * m_world.z);
+        if (horiz_norm < 8.0f) {
+            mag_yaw_locked_ = false;
+            return;
+        }
+        float mag_yaw = std::atan2(-m_world.x, -m_world.z);
+        if (!mag_ref_initialized_) {
+            mag_ref_yaw_rad_ = mag_yaw;
+            mag_ref_initialized_ = true;
+            mag_yaw_locked_ = true;
+            return;
+        }
+        float dyaw = mag_yaw - mag_ref_yaw_rad_;
+        while (dyaw > kPi) dyaw -= 2.0f * kPi;
+        while (dyaw < -kPi) dyaw += 2.0f * kPi;
+        // Reject localized metallic/speaker magnetic distortions (>35 deg sudden anomaly)
+        if (std::fabs(dyaw) > 35.0f * kDegToRad) {
+            mag_yaw_locked_ = false;
+            return;
+        }
+        // Critically damped Mahony-style PI compass lock eliminates steady-state yaw lag under gyro drift
+        const float kp = (mag_accuracy >= 3) ? 0.90f : 0.45f;
+        const float ki = (mag_accuracy >= 3) ? 0.30f : 0.12f;
+        mag_yaw_bias_rad_s_ = std::clamp(mag_yaw_bias_rad_s_ + ki * dyaw * dt, -0.14f, 0.14f);
+        float corr = std::clamp((kp * dyaw + mag_yaw_bias_rad_s_) * dt, -0.05f, 0.05f);
+        q_ = QuatNormalize(QuatMultiply(QuatFromEulerRad(-corr, 0.0f, 0.0f), q_));
+        mag_yaw_locked_ = true;
+    }
+
 private:
     float beta_ = 0.045f;
     bool auto_bias_enabled_ = true;
     bool initialized_ = false;
+    bool mag_ref_initialized_ = false;
+    bool mag_yaw_locked_ = false;
+    float mag_ref_yaw_rad_ = 0.0f;
+    float mag_yaw_bias_rad_s_ = 0.0f;
     HvrQuat q_;
     HvrVec3 gyro_bias_{0.0f, 0.0f, 0.0f};
     HvrVec3 bias_accum_{0.0f, 0.0f, 0.0f};

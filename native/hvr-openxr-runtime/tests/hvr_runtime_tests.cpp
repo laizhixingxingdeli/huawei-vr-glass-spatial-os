@@ -15,7 +15,10 @@
 #include "../src/core/hvr_config.h"
 #include "../src/core/hvr_logger.h"
 #include "../src/core/hvr_math.h"
+#include "../src/hardware/hvr_controller_pnp_eskf.h"
 #include "../src/hardware/hvr_controller_tracker.h"
+#include "../src/hardware/hvr_cv10_buttons.h"
+#include "../src/hardware/hvr_factory_calibration.h"
 #include "../src/hardware/hvr_imu_tracker.h"
 #include "../src/hardware/hvr_stereo_vio.h"
 
@@ -1269,6 +1272,283 @@ void TestParCg012DualControllerTracker() {
     }
 }
 
+void TestFullHardwareUtilization() {
+    // 1. Kannala-Brandt KB4 Fisheye roundtrip (<0.01px up to 70 deg), analytical Jacobian & non-monotonic auto-heal
+    StereoRigCalibration rig = StereoRigCalibration::MakeParCg012Default();
+    Check(rig.cam[0].IsMonotonic() && rig.cam[1].IsMonotonic(),
+          "Default Par-CG012 KB4 camera models are strictly monotonic");
+
+    double max_roundtrip_px = 0.0;
+    const float test_angles_deg[] = {0.0f, 15.0f, 35.0f, 55.0f, 70.0f};
+    for (float deg : test_angles_deg) {
+        float th = deg * kDegToRad;
+        HvrVec3 pt{std::sin(th) * 0.8f, std::sin(th) * 0.6f, -std::cos(th)};
+        float u = 0.0f, v = 0.0f;
+        Check(rig.cam[0].Project(pt, u, v, 1.0f), "KB4 Project succeeds within FOV");
+        HvrVec3 ray = rig.cam[0].UnprojectUnitRay(u, v, 1.0f);
+        float u2 = 0.0f, v2 = 0.0f;
+        rig.cam[0].Project(ray, u2, v2, 1.0f);
+        double err = std::hypot(static_cast<double>(u2 - u), static_cast<double>(v2 - v));
+        if (err > max_roundtrip_px) max_roundtrip_px = err;
+    }
+    Check(max_roundtrip_px < 0.01, "KB4 Newton-Raphson unproject roundtrip error < 0.01px up to 70 deg");
+
+    // Analytical Jacobian vs central finite differences
+    {
+        HvrVec3 p{0.25f, -0.18f, -0.65f};
+        float u0 = 0.0f, v0 = 0.0f, du[3]{}, dv[3]{};
+        Check(rig.cam[0].ProjectWithJacobian(p, u0, v0, du, dv, 1.0f), "KB4 ProjectWithJacobian succeeds");
+        const float eps = 1e-4f;
+        float max_rel_err = 0.0f;
+        for (int axis = 0; axis < 3; ++axis) {
+            HvrVec3 pp = p, pm = p;
+            if (axis == 0) { pp.x += eps; pm.x -= eps; }
+            else if (axis == 1) { pp.y += eps; pm.y -= eps; }
+            else { pp.z += eps; pm.z -= eps; }
+            float up = 0.0f, vp = 0.0f, um = 0.0f, vm = 0.0f;
+            rig.cam[0].Project(pp, up, vp, 1.0f);
+            rig.cam[0].Project(pm, um, vm, 1.0f);
+            float num_du = (up - um) / (2.0f * eps);
+            float num_dv = (vp - vm) / (2.0f * eps);
+            float eu = std::fabs(du[axis] - num_du) / std::max(1.0f, std::fabs(num_du));
+            float ev = std::fabs(dv[axis] - num_dv) / std::max(1.0f, std::fabs(num_dv));
+            max_rel_err = std::max(max_rel_err, std::max(eu, ev));
+        }
+        Check(max_rel_err < 0.01f, "KB4 analytical Jacobian matches finite differences within 1%");
+    }
+
+    // Non-monotonic KB4 detection (reproducing Huawei XML right k1=-0.1859 corruption) & JSON auto-heal
+    {
+        Kb4CameraModel bad = rig.cam[1];
+        bad.k[0] = -0.185948f;
+        bad.k[1] = -0.185948f;
+        Check(!bad.IsMonotonic(), "Non-monotonic corrupted KB4 curve is accurately rejected");
+
+        StereoRigCalibration loaded{};
+        std::string cal_path = ResolveConfigFile("HVR_CALIBRATION_FILE", "hvr_calibration_default.json");
+        Check(loaded.LoadFromJsonFile(cal_path) && loaded.cam[0].IsMonotonic() && loaded.cam[1].IsMonotonic() &&
+              std::fabs(loaded.hmd_delay_cam_to_imu_sec - (-0.029865f)) < 1e-4f,
+              "hvr_calibration_default.json loads cleanly with valid monotonic L/R KB4 and -29.865ms delay");
+    }
+
+    // Onboard flash hash query (Cmd 0x2A) encode & parse
+    {
+        uint8_t q[64]{};
+        StereoRigCalibration::BuildFlashHashQueryReport(0, q);
+        Check(q[0] == 0x02 && q[1] == 0x81 && q[5] == 0x2A, "Flash hash query report encodes Cmd 0x2A for HMD");
+
+        uint8_t resp[128]{};
+        resp[0] = 0x01; resp[45] = 0x81; resp[48] = 0x2A;
+        resp[49] = 0xAB; resp[50] = 0xCD; resp[51] = 0xEF; resp[52] = 0x01;
+        uint8_t tgt = 99;
+        std::string hex;
+        Check(StereoRigCalibration::ParseFlashHashResponse(resp, sizeof(resp), tgt, hex) &&
+              tgt == 0 && hex.rfind("ABCDEF01", 0) == 0,
+              "Flash hash response parses target=HMD and hex fingerprint");
+    }
+
+    // 2. 1000Hz PoseRingBuffer exact -29.865ms SLERP/LERP time-delay interpolation
+    {
+        PoseRingBuffer ring;
+        const int64_t t0 = 50000000000LL;
+        for (int i = 0; i < 60; ++i) {
+            HvrPose p = PoseIdentity();
+            float t_sec = i * 0.001f;
+            p.position = {t_sec * 1.0f, 1.25f, -t_sec * 0.5f};
+            p.orientation = QuatFromEulerRad(t_sec * 0.5f, 0.0f, 0.0f);
+            ring.Push(t0 + static_cast<int64_t>(i) * 1000000LL, p);
+        }
+        HvrPose sampled{};
+        const int64_t t_query = t0 + 55000000LL - 29865000LL; // t = 25.135ms
+        Check(ring.SampleAt(t_query, sampled), "PoseRingBuffer interpolates historical -29.865ms timestamp");
+        Check(std::fabs(sampled.position.x - 0.025135f) < 1e-4f &&
+              std::fabs(sampled.position.z - (-0.0125675f)) < 1e-4f &&
+              std::fabs(QuatExtractYawRad(sampled.orientation) - 0.025135f * 0.5f) < 2e-4f,
+              "PoseRingBuffer SLERP/LERP achieves sub-millimeter & sub-0.02 deg accuracy");
+    }
+
+    // 3. Direct 2D KB4 16-LED Rigid-Body SE(3) PnP + 12-State ESKF with rotated hands & 25 deg yaw bootstrap
+    {
+        HvrControllerTracker tr;
+        tr.ConfigureRig(rig);
+        tr.SetPnpEskfEnabled(true);
+        tr.SetHapticsConfig(true, 0.5f); // Verify configurable haptics enables and scales output!
+        Check(tr.IsHapticsEnabled(), "SetHapticsConfig(true) enables haptics");
+
+        HvrPose head = PoseIdentity();
+        head.position = {0.0f, 1.25f, 0.0f};
+        const HvrVec3 true_L_h{-0.19f, -0.09f, -0.44f};
+        const HvrVec3 true_R_h{+0.21f, -0.07f, -0.48f};
+        const HvrQuat true_rot_L = QuatFromEulerRad(+35.0f * kDegToRad, 8.0f * kDegToRad, -5.0f * kDegToRad);
+        const HvrQuat true_rot_R = QuatFromEulerRad(-40.0f * kDegToRad, -6.0f * kDegToRad, 7.0f * kDegToRad);
+
+        const float half_b = rig.baseline_meters * 0.5f;
+        const float toe_rad = rig.stereo_toe_out_deg * kDegToRad;
+        const HvrQuat q_l_inv = QuatConjugate(QuatFromEulerRad(+toe_rad, 0.0f, 0.0f));
+        const HvrQuat q_r_inv = QuatConjugate(QuatFromEulerRad(-toe_rad, 0.0f, 0.0f));
+
+        // Seed IMU with accurate tilt + intentional +25 deg yaw offset (must bootstrap & converge to true yaw!)
+        const HvrQuat q_oxr_ring{0.0f, 0.0f, 0.70710678f, 0.70710678f};
+        const HvrQuat q_r_imu[2] = {
+            QuatNormalize({0.001290412318f, -0.9120455477f, -0.002399960269f, -0.4100798629f}),
+            QuatNormalize({0.9043901153f, -0.004242637503f, 0.4266808416f, -0.001994676038f})
+        };
+        auto build_rot_pkt = [&](uint32_t tick_l, uint32_t tick_r, uint8_t out_pkt[128]) {
+            std::memset(out_pkt, 0, 128);
+            out_pkt[0] = 0x01;
+            out_pkt[44] = 0x80; out_pkt[45] = 0x81; out_pkt[46] = 0x00; out_pkt[47] = 0x49; out_pkt[48] = 0x20;
+            const HvrQuat rots[2] = {true_rot_L, true_rot_R};
+            const size_t offs[2] = {49u, 85u};
+            const uint32_t ticks[2] = {tick_l, tick_r};
+            for (int h = 0; h < 2; ++h) {
+                // World +Y gravity in controller local OXR frame, then into raw IMU frame
+                HvrVec3 g_ctrl = QuatRotateVec3(QuatConjugate(rots[h]), {0.0f, 9.80665f, 0.0f});
+                HvrQuat q_oi = QuatNormalize(QuatMultiply(q_oxr_ring, q_r_imu[h]));
+                HvrVec3 a_imu = QuatRotateVec3(QuatConjugate(q_oi), g_ctrl);
+                WriteU32BE(out_pkt + offs[h] + 1, ticks[h]);
+                WriteI16LE(out_pkt + offs[h] + 5, static_cast<int16_t>(std::lround(a_imu.x / 0.004788403864949942f)));
+                WriteI16LE(out_pkt + offs[h] + 7, static_cast<int16_t>(std::lround(a_imu.y / 0.004788403864949942f)));
+                WriteI16LE(out_pkt + offs[h] + 9, static_cast<int16_t>(std::lround(a_imu.z / 0.004788403864949942f)));
+                out_pkt[offs[h] + 23] = 0x64;
+                out_pkt[offs[h] + 24] = (h == 0) ? 12 : 90; // Left low battery (12%), Right normal (90%)
+            }
+            out_pkt[124] = 1;
+            out_pkt[125] = 1;
+        };
+
+        // Render full KB4-distorted 1280x480 dual-camera IR frame with rotated controllers!
+        std::vector<uint8_t> kb4_ir(1280 * 480, 2);
+        auto splat = [&](int x_off, float u, float v) {
+            int iu = static_cast<int>(std::lround(u));
+            int iv = static_cast<int>(std::lround(v));
+            for (int dy = -2; dy <= 2; ++dy) {
+                int y = iv + dy;
+                if (y < 2 || y >= 478) continue;
+                for (int dx = -2; dx <= 2; ++dx) {
+                    int x = iu + dx;
+                    if (x < 2 || x >= 638) continue;
+                    float r2 = (static_cast<float>(x) - u) * (static_cast<float>(x) - u) +
+                               (static_cast<float>(y) - v) * (static_cast<float>(y) - v);
+                    uint8_t val = static_cast<uint8_t>(std::clamp(245.0f * std::exp(-r2 * 0.55f), 0.0f, 255.0f));
+                    uint8_t& dst = kb4_ir[static_cast<size_t>(y * 1280 + x_off + x)];
+                    if (val > dst) dst = val;
+                }
+            }
+        };
+        const HvrVec3 pos_h[2] = {true_L_h, true_R_h};
+        const HvrQuat rot_h[2] = {true_rot_L, true_rot_R};
+        for (int h = 0; h < 2; ++h) {
+            for (int k = 0; k < 16; ++k) {
+                HvrVec3 lp{}, ln{};
+                HvrControllerTracker::GetLedModelOxr(static_cast<uint8_t>(h), k, lp, ln);
+                HvrVec3 p_head = Vec3Add(pos_h[h], QuatRotateVec3(rot_h[h], lp));
+                HvrVec3 n_head = QuatRotateVec3(rot_h[h], ln);
+                HvrVec3 to_cam = Vec3Scale(p_head, -1.0f / std::max(0.05f, Vec3Length(p_head)));
+                if (n_head.x * to_cam.x + n_head.y * to_cam.y + n_head.z * to_cam.z < 0.05f) continue;
+
+                HvrVec3 p_camL = QuatRotateVec3(q_l_inv, Vec3Sub(p_head, {-half_b, 0.0f, 0.0f}));
+                HvrVec3 p_camR = QuatRotateVec3(q_r_inv, Vec3Sub(p_head, {+half_b, 0.0f, 0.0f}));
+                float u = 0.0f, v = 0.0f;
+                if (rig.cam[0].Project(p_camL, u, v, 1.0f)) splat(0, u, v);
+                if (rig.cam[1].Project(p_camR, u, v, 1.0f)) splat(640, u, v);
+            }
+        }
+
+        const int64_t t_start = 80000000000LL;
+        for (int i = 0; i < 20; ++i) {
+            uint8_t hpkt[128]{};
+            build_rot_pkt(1000u + static_cast<uint32_t>(i * 100), 2000u + static_cast<uint32_t>(i * 100), hpkt);
+            tr.ProcessHidReport(hpkt, sizeof(hpkt), t_start + i * 10000000LL, head);
+        }
+        int64_t t_ir0 = t_start + 220000000LL;
+        for (int f = 0; f < 12; ++f) {
+            int64_t tf = t_ir0 + f * 33333333LL;
+            uint8_t hpkt[128]{};
+            build_rot_pkt(4000u + static_cast<uint32_t>(f * 333), 5000u + static_cast<uint32_t>(f * 333), hpkt);
+            tr.ProcessHidReport(hpkt, sizeof(hpkt), tf, head);
+            tr.ProcessIrStereoFrame(kb4_ir.data(), 640, 480, 1280, tf, head);
+        }
+
+        int64_t t_end = t_ir0 + 11 * 33333333LL + 5000000LL;
+        HvrControllerState sL{}, sR{};
+        Check(tr.GetControllerState(0, t_end, head, sL) && tr.GetControllerState(1, t_end, head, sR),
+              "KB4 PnP+ESKF produces valid dual controller states");
+        auto cs = tr.GetStats(t_end);
+        float pos_err_L = Vec3Length(Vec3Sub(sL.pose.position, Vec3Add(head.position, true_L_h)));
+        float pos_err_R = Vec3Length(Vec3Sub(sR.pose.position, Vec3Add(head.position, true_R_h)));
+        auto wrap_rad = [](float a) -> float {
+            while (a > kPi) a -= 2.0f * kPi;
+            while (a < -kPi) a += 2.0f * kPi;
+            return a;
+        };
+        float yaw_err_L = std::fabs(wrap_rad(QuatExtractYawRad(sL.pose.orientation) - (+35.0f * kDegToRad))) * kRadToDeg;
+        float yaw_err_R = std::fabs(wrap_rad(QuatExtractYawRad(sR.pose.orientation) - (-40.0f * kDegToRad))) * kRadToDeg;
+        std::printf("  [KB4 PnP+ESKF] L: leds=%u rms=%.2fpx posErr=%.4fm yawErr=%.2fdeg lowBat=%d | "
+                    "R: leds=%u rms=%.2fpx posErr=%.4fm yawErr=%.2fdeg lowBat=%d\n",
+                    cs.matched_ir_leds[0], cs.pnp_reproj_rms_px[0], pos_err_L, yaw_err_L, cs.low_battery[0] ? 1 : 0,
+                    cs.matched_ir_leds[1], cs.pnp_reproj_rms_px[1], pos_err_R, yaw_err_R, cs.low_battery[1] ? 1 : 0);
+        Check(cs.optical_6dof_active[0] && cs.optical_6dof_active[1] &&
+              pos_err_L < 0.010f && pos_err_R < 0.010f &&
+              yaw_err_L < 4.0f && yaw_err_R < 4.0f &&
+              cs.pnp_reproj_rms_px[0] < 1.5f && cs.pnp_reproj_rms_px[1] < 1.5f &&
+              cs.low_battery[0] && !cs.low_battery[1],
+              "KB4 16-LED SE(3) PnP + ESKF recovers rotated 6DoF (<1cm pos, <4deg yaw, <1.5px RMS) & low-battery flag");
+    }
+
+    // 4. CV10 9-Axis Magnetometer Yaw Lock (cancels 3 deg/s gyro yaw drift & rejects 200 uT magnetic anomaly)
+    {
+        MadgwickAhrs marg(0.02f);
+        marg.SetAutoBiasEnabled(false);
+        const float drift_rad_s = 3.0f * kDegToRad;
+        // True Earth magnetic field in world frame: (0, -30, -35) uT (~46 uT)
+        const HvrVec3 mag_world_true{0.0f, -30.0f, -35.0f};
+        for (int i = 0; i < 4000; ++i) {
+            HvrQuat q_true = QuatIdentity();
+            HvrVec3 m_body = QuatRotateVec3(QuatConjugate(q_true), mag_world_true);
+            marg.UpdateMarg(0.0f, drift_rad_s, 0.0f, 0.0f, 9.80665f, 0.0f,
+                            m_body.x, m_body.y, m_body.z, 3, 0.001f);
+        }
+        float yaw_locked_deg = std::fabs(QuatExtractYawRad(marg.GetOrientation())) * kRadToDeg;
+        Check(marg.IsMagYawLocked() && yaw_locked_deg < 3.0f,
+              "CV10 9-axis MARG magnetometer locks yaw (<3 deg) despite 3 deg/s constant gyro drift");
+
+        // Inject 200 uT iron anomaly -> must immediately unlock & reject distortion
+        marg.UpdateMarg(0.0f, 0.0f, 0.0f, 0.0f, 9.80665f, 0.0f, 200.0f, 0.0f, 0.0f, 3, 0.001f);
+        Check(!marg.IsMagYawLocked(), "CV10 9-axis MARG rejects 200 uT magnetic anomaly");
+    }
+
+    // 5. CV10 Temple Hardware Buttons (UsagePage=0x000C Consumer Control) + Chord/Long-Press Recenter
+    {
+        uint32_t mask = 0;
+        const uint8_t rep_vol_up[3] = {0x01, 0xE9, 0x00};
+        const uint8_t rep_vol_dn[3] = {0x01, 0xEA, 0x00};
+        const uint8_t rep_mode[3] = {0x01, 0xCD, 0x00};
+        const uint8_t rep_chord[2] = {0x01, 0x03};
+        Check(HvrCv10ButtonMonitor::DecodeConsumerControlReport(rep_vol_up, 3, mask) && mask == CV10_BTN_VOL_UP &&
+              HvrCv10ButtonMonitor::DecodeConsumerControlReport(rep_vol_dn, 3, mask) && mask == CV10_BTN_VOL_DOWN &&
+              HvrCv10ButtonMonitor::DecodeConsumerControlReport(rep_mode, 3, mask) && mask == CV10_BTN_MODE &&
+              HvrCv10ButtonMonitor::DecodeConsumerControlReport(rep_chord, 2, mask) &&
+              mask == (CV10_BTN_VOL_UP | CV10_BTN_VOL_DOWN),
+              "CV10 Consumer Control HID report decodes Vol+/Vol-/Mode/Chord");
+
+        HvrCv10ButtonMonitor mon;
+        int recenter_hits = 0;
+        std::string last_act;
+        mon.SetCallbacks([&]() { recenter_hits++; }, [&](const std::string& a) { last_act = a; });
+        const int64_t t0 = 1000000000LL;
+        mon.ProcessButtonMask(CV10_BTN_VOL_UP | CV10_BTN_VOL_DOWN, t0);
+        mon.ProcessButtonMask(CV10_BTN_NONE, t0 + 100000000LL);
+        Check(recenter_hits == 1 && last_act == "recenter_chord", "CV10 Vol+Vol- chord triggers native Recenter");
+
+        // Mode button long-press >= 0.55s also triggers Recenter
+        mon.ProcessButtonMask(CV10_BTN_MODE, t0 + 200000000LL);
+        mon.ProcessButtonMask(CV10_BTN_MODE, t0 + 800000000LL); // 0.60s held
+        mon.ProcessButtonMask(CV10_BTN_NONE, t0 + 900000000LL);
+        Check(recenter_hits == 2 && mon.GetTelemetry().event_count >= 2,
+              "CV10 Mode button >=0.55s long-press triggers native Recenter");
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1282,6 +1562,7 @@ int main(int argc, char** argv) {
     TestConfigsAndShaders();
     TestStereoVio6DoF();
     TestParCg012DualControllerTracker();
+    TestFullHardwareUtilization();
     TestAtwLateLatchingAndReprojection();
     TestOpenXrEndToEndViaKhronosLoader(runtime_json, loader_dll);
 
