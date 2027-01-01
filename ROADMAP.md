@@ -7,7 +7,7 @@
 
 ## 🚧 正在做
 
-- [ ] 代码检视问题修复与超大文件模块化拆分（分支 `fix/code-review-hardening`，已完成全部修复、模块化拆分与 AI 自验，待实机验收合并：P1 配置竞态与本地覆盖层 / Logger 引用计数 / 宽字符路径、P2 参数对齐 / 关键异常日志 / 超大单文件拆分、P3 OpenXR 句柄级联清理）
+- （当前无进行中任务）
 
 ## 📋 下一步
 
@@ -19,21 +19,17 @@
 
 ## 🧹 技术债（分阶段处理，不赶功能时做）
 
-- [x] 拆分 `apps/vr-player/Assets/_App/Scripts/AppController.cs`（已拆分为 5 个 `<620` 行 `partial class` 子文件）
-- [x] 拆分 `apps/vr-home/Assets/_App/Scripts/AppController.cs`（已拆分为 4 个 `<620` 行 `partial class` 子文件）
-- [x] 语音服务独立到 `services/hvr-voice/`：`hvr-voice-daemon.py`、`hvr_full_duplex_engine.py` 模块化拆分至 `<790` 行子模块并补齐 `requirements.txt`（`tools/` 保留向后兼容入口）
-- [x] 拆分 `HvrVoiceAssistantService.cs`、`HvrVoiceIntentParser.cs`（均已拆分为 `<740` 行 `partial class` 子文件）
-- [x] `native/hvr-openxr-runtime/config/hvr_optics_profile.json` 会被程序运行时写入个人设置（瞳距、平躺、透视），却被 git 跟踪 → 已改为「只读默认模板 + `.gitignore` 忽略的 `*.local.json` 本地覆盖层」
 - [ ] `apps/vr-home/Assets/_App/Scenes/VrHomeMain.unity` 每次构建/冒烟测试都会被重新生成，产生几百行无意义的 fileID 变化 → 改为构建时生成到临时位置，或不再跟踪该场景文件
 
 ## 🐞 已知问题
 
-- （暂无；原本地修改瞳距后 `Optics profile values match CV10` 单测失败问题已在 `fix/code-review-hardening` 通过 `*.local.json` 覆盖层解决）
+- （暂无）
 
 ## ✅ 已完成
 
 ### 未发布（`main`，v0.1.0 之后）
 
+- 架构与稳定性加固：运行时光学/HID 配置改为「只读默认模板 + 稀疏 `*.local.json` 本地覆盖层」（跨进程共享读锁、组合哈希戳按需热同步、隔离个人瞳距/平躺设置）；修复 OpenXR 多实例日志引用计数、宽字符路径与 `xrDestroyAction` 悬垂绑定；将 C++ 运行时/合成器、C# 双应用 `AppController` 与语音服务全部拆分为 `<800` 行子模块，并将 Python 语音守护进程与全双工引擎独立至 `services/hvr-voice/`（补齐 `requirements.txt` 与 `tools/` 兼容入口）
 - 工具与自验：新增跨应用状态上报 `HvrAppStateReporter`、扩展 `tools/doctor.ps1` 旧构建/硬件体检、新增 `tools/hvr-ctl.ps1` 自动化驱动工具与 `.agents/skills/verify-hvr/SKILL.md` 验证技能
 - 工程管理：新增 `AGENTS.md` 开发规范、`ROADMAP.md` 任务清单、`docs/features/` 行为级功能地图（15 篇 + 回归索引），并将两个 Unity 应用自测精简为轻量冒烟测试
 - 运行时：Par-CG012 双手柄 6DoF 追踪器（250Hz IMU + 红外 LED 光学定位 + 硬件震动）
