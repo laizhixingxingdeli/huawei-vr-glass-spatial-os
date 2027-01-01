@@ -179,8 +179,10 @@ if ($liveRunning) {
     Remove-Item -Path $StagingDir -Recurse -Force -ErrorAction SilentlyContinue
 }
 
+$GitMarker = Join-Path $WorkspaceRoot ".git"
+$IsLinkedWorktree = (Test-Path $GitMarker -PathType Leaf)
 $DeskPath = [Environment]::GetFolderPath("Desktop")
-if (-not [string]::IsNullOrWhiteSpace($DeskPath) -and (Test-Path $DeskPath)) {
+if ((-not $IsLinkedWorktree) -and (-not [string]::IsNullOrWhiteSpace($DeskPath)) -and (Test-Path $DeskPath)) {
     try {
         $wsh = New-Object -ComObject WScript.Shell
         $lnkPath = Join-Path $DeskPath "VR空间桌面.lnk"
