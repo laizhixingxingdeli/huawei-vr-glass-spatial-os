@@ -68,9 +68,19 @@ class MediaPipeHandTracker:
         except Exception:
             pass
 
-    def process_bgr(self, frame_bgr, timestamp_sec: float) -> List[HandObservation]:  # noqa: ANN001
+    def process_bgr(self, frame_bgr, timestamp_sec: float, max_infer_dim: int = 640) -> List[HandObservation]:  # noqa: ANN001
         h, w = frame_bgr.shape[:2]
-        rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
+        long_side = max(w, h)
+        if long_side > max_infer_dim:
+            scale = max_infer_dim / float(long_side)
+            small = cv2.resize(
+                frame_bgr,
+                (max(64, int(round(w * scale))), max(64, int(round(h * scale)))),
+                interpolation=cv2.INTER_LINEAR,
+            )
+            rgb = cv2.cvtColor(small, cv2.COLOR_BGR2RGB)
+        else:
+            rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
         mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
 
         ts_ms = int(round(timestamp_sec * 1000.0))

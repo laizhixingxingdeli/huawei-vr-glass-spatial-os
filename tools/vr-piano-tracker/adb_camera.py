@@ -96,6 +96,7 @@ class AdbScrcpyCamera:
         self._latest_frame: Optional[np.ndarray] = None
         self._frame_seq = 0
         self._last_returned_seq = 0
+        self._last_frame_time = 0.0
         self._opened = False
         self._actual_mode = ""
 
@@ -260,6 +261,7 @@ class AdbScrcpyCamera:
                     with self._cond:
                         self._latest_frame = bgr
                         self._frame_seq += 1
+                        self._last_frame_time = time.perf_counter()
                         self._cond.notify_all()
         finally:
             self._opened = False
@@ -269,14 +271,28 @@ class AdbScrcpyCamera:
     def isOpened(self) -> bool:
         return self._opened
 
-    def read(self, timeout: float = 0.25) -> Tuple[bool, Optional[np.ndarray]]:
+    def read(self, timeout: float = 0.15) -> Tuple[bool, Optional[np.ndarray]]:
         with self._cond:
             if self._frame_seq == self._last_returned_seq and self._opened:
                 self._cond.wait(timeout=timeout)
             if self._latest_frame is None:
                 return False, None
+            # Detect dropped stream or frozen frames (>2.0s without a new frame)
+            stalled = (not self._opened) or (
+                self._last_frame_time > 0.0 and (time.perf_counter() - self._last_frame_time) > 2.0
+            )
+            if stalled:
+                return False, None
+            if self._frame_seq == self._last_returned_seq:
+                return False, None
             self._last_returned_seq = self._frame_seq
             return True, self._latest_frame.copy()
+
+    def reconnect(self) -> bool:
+        print("[AdbCamera] Stream stalled/dropped, reconnecting to Android camera...")
+        self.release()
+        time.sleep(0.25)
+        return self.open()
 
     def release(self) -> None:
         self._stop_event.set()

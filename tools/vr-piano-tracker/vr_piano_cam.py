@@ -394,13 +394,22 @@ def main() -> int:
 
     fps_ema = 0.0
     t_prev = time.perf_counter()
+    consecutive_misses = 0
 
     try:
         while True:
             ok, frame = cap.read()
             if not ok or frame is None:
-                time.sleep(0.005)
+                consecutive_misses += 1
+                # Keep OpenCV window responsive so pressing Q / Esc always works even if USB hiccups
+                key_wait = cv2.waitKey(10) & 0xFF
+                if key_wait in (ord("q"), ord("Q"), 27):
+                    break
+                if consecutive_misses >= 15 and hasattr(cap, "reconnect"):
+                    consecutive_misses = 0
+                    cap.reconnect()
                 continue
+            consecutive_misses = 0
 
             frame = _apply_orientation(frame, rotate_deg, mirror)
 
