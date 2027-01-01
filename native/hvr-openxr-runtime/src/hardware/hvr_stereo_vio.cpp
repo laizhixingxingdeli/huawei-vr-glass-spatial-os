@@ -97,6 +97,20 @@ StereoVioTracker::StereoVioTracker() {
 void StereoVioTracker::Configure(const StereoVioCalibration& calib) {
     std::lock_guard<std::mutex> lock(mutex_);
     calib_ = calib;
+    has_kb4_rig_ = false;
+}
+
+void StereoVioTracker::ConfigureRig(const StereoRigCalibration& rig) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    rig_ = rig;
+    has_kb4_rig_ = true;
+    // Sync reference 320x240 parameters with Left camera intrinsics for disparity & solver scaling
+    calib_.fx = rig.cam[0].fx * 0.5f;
+    calib_.fy = rig.cam[0].fy * 0.5f;
+    calib_.cx = rig.cam[0].cx * 0.5f;
+    calib_.cy = rig.cam[0].cy * 0.5f;
+    calib_.baseline_meters = rig.baseline_meters;
+    calib_.stereo_toe_out_deg = rig.stereo_toe_out_deg;
 }
 
 void StereoVioTracker::SetEnabled(bool enabled) {
@@ -126,6 +140,9 @@ void StereoVioTracker::Reset() {
 }
 
 HvrVec3 StereoVioTracker::UnprojectPixelScaled(float u, float v, float res_scale) const {
+    if (has_kb4_rig_) {
+        return rig_.cam[0].UnprojectPlaneRay(u, v, res_scale * 0.5f);
+    }
     const float fx = calib_.fx * res_scale;
     const float fy = calib_.fy * res_scale;
     const float cx = calib_.cx * res_scale;
@@ -141,7 +158,17 @@ HvrVec3 StereoVioTracker::UnprojectPixelScaled(float u, float v, float res_scale
     return {mx * s, my * s, -1.0f};
 }
 
+HvrVec3 StereoVioTracker::UnprojectRightPixelScaled(float u, float v, float res_scale) const {
+    if (has_kb4_rig_) {
+        return rig_.cam[1].UnprojectPlaneRay(u, v, res_scale * 0.5f);
+    }
+    return UnprojectPixelScaled(u, v, res_scale);
+}
+
 bool StereoVioTracker::ProjectPointScaled(const HvrVec3& pt_cam_xr, float& out_u, float& out_v, float res_scale) const {
+    if (has_kb4_rig_) {
+        return rig_.cam[0].Project(pt_cam_xr, out_u, out_v, res_scale * 0.5f);
+    }
     if (pt_cam_xr.z >= -0.05f) return false;
     const float fx = calib_.fx * res_scale;
     const float fy = calib_.fy * res_scale;
@@ -533,7 +560,7 @@ void StereoVioTracker::DetectAndTriangulateKeyframe(
             }
 
             HvrVec3 rayL_cam = UnprojectPixelScaled(static_cast<float>(best_x), static_cast<float>(best_y), scale);
-            HvrVec3 rayR_cam = UnprojectPixelScaled(static_cast<float>(best_x) - sub_d, static_cast<float>(best_y + best_dv), scale);
+            HvrVec3 rayR_cam = UnprojectRightPixelScaled(static_cast<float>(best_x) - sub_d, static_cast<float>(best_y + best_dv), scale);
             HvrVec3 rL_h = QuatRotateVec3(q_left_to_head, rayL_cam);
             HvrVec3 rR_h = QuatRotateVec3(q_right_to_head, rayR_cam);
             if (rL_h.z >= -0.15f || rR_h.z >= -0.15f) continue;

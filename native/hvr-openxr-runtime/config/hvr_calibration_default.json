@@ -6,11 +6,14 @@
     "width": 640,
     "height": 480,
     "fps": 60,
+    "baseline_meters": 0.12436,
+    "stereo_toe_out_deg": 21.5,
     "delay_cam_to_imu_sec": -0.029865,
+    "controller_delay_cam_to_imu_sec": -0.032000,
     "left_intrinsics_fx_fy_cx_cy": [235.6933, 235.7249, 319.5595, 246.0510],
     "left_distortion_kb4": [0.2462, -0.1985, 0.0757, -0.0126],
     "right_intrinsics_fx_fy_cx_cy": [234.2281, 234.2281, 320.0301, 242.2163],
-    "right_distortion_kb4": [-0.1859, -0.1859, 0.0662, -0.0103]
+    "right_distortion_kb4": [0.2462, -0.1859, 0.0662, -0.0103]
   },
   "imu": {
     "sample_rate_hz": 1000.0,
