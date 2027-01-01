@@ -58,20 +58,6 @@ float FiniteOrZero(float v) {
     return std::isfinite(v) ? v : 0.0f;
 }
 
-std::wstring PathToWideSmart(const std::string& s) {
-    if (s.empty()) return {};
-    int need = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s.c_str(), -1, nullptr, 0);
-    UINT cp = CP_UTF8;
-    if (need <= 0) {
-        cp = CP_ACP;
-        need = MultiByteToWideChar(CP_ACP, 0, s.c_str(), -1, nullptr, 0);
-    }
-    if (need <= 1) return {};
-    std::wstring w(static_cast<size_t>(need - 1), L'\0');
-    MultiByteToWideChar(cp, 0, s.c_str(), -1, w.data(), need);
-    return w;
-}
-
 // 1-Euro smoothing factor alpha(dt, cutoff_hz)
 inline float OneEuroAlpha(float dt, float cutoff_hz) {
     constexpr float kTwoPi = 6.28318530718f;
@@ -331,14 +317,7 @@ bool HvrHeadsetTracker::Start(const HvrHidProtocolConfig& hid_cfg, float standin
 
     running_.store(true);
     hid_config_path_ = ResolveConfigFile("HVR_HID_PROTOCOL", "hvr_hid_protocol.json");
-    last_hid_cfg_mtime_ = 0;
-    if (!hid_config_path_.empty()) {
-        WIN32_FILE_ATTRIBUTE_DATA fad{};
-        if (GetFileAttributesExA(hid_config_path_.c_str(), GetFileExInfoStandard, &fad)) {
-            last_hid_cfg_mtime_ = (static_cast<uint64_t>(fad.ftLastWriteTime.dwHighDateTime) << 32) |
-                                  fad.ftLastWriteTime.dwLowDateTime;
-        }
-    }
+    last_hid_cfg_mtime_ = GetEffectiveConfigStamp(hid_config_path_);
     hid_thread_ = std::thread(&HvrHeadsetTracker::HidWorkerLoop, this);
     if (cfg_.enable_opentrack_udp && cfg_.opentrack_udp_port > 0) {
         udp_thread_ = std::thread(&HvrHeadsetTracker::UdpWorkerLoop, this);
@@ -804,16 +783,10 @@ void HvrHeadsetTracker::UdpWorkerLoop() {
 
 void HvrHeadsetTracker::CheckHotReloadHidConfig() {
     if (hid_config_path_.empty()) return;
-    std::wstring wpath = PathToWideSmart(hid_config_path_);
-    if (wpath.empty()) return;
-    WIN32_FILE_ATTRIBUTE_DATA fad{};
-    if (!GetFileAttributesExW(wpath.c_str(), GetFileExInfoStandard, &fad)) return;
-    if (fad.nFileSizeHigh == 0 && fad.nFileSizeLow < 24) return; // Ignore mid-write truncated file
-    uint64_t mt = (static_cast<uint64_t>(fad.ftLastWriteTime.dwHighDateTime) << 32) |
-                  fad.ftLastWriteTime.dwLowDateTime;
+    uint64_t mt = GetEffectiveConfigStamp(hid_config_path_);
     if (mt != 0 && mt != last_hid_cfg_mtime_) {
         HvrHidProtocolConfig reloaded = cfg_;
-        if (LoadHidProtocolConfig(hid_config_path_, reloaded)) {
+        if (LoadEffectiveHidProtocolConfig(hid_config_path_, reloaded)) {
             last_hid_cfg_mtime_ = mt; // Latch mtime ONLY after valid parse succeeds!
             cfg_.mount_pitch_offset_deg = reloaded.mount_pitch_offset_deg;
             cfg_.mount_roll_offset_deg = reloaded.mount_roll_offset_deg;
@@ -821,8 +794,8 @@ void HvrHeadsetTracker::CheckHotReloadHidConfig() {
             cfg_.axis_map_y = reloaded.axis_map_y;
             cfg_.axis_map_z = reloaded.axis_map_z;
             cfg_.madgwick_beta = reloaded.madgwick_beta;
-            cfg_.reclined_mode = reloaded.reclined_mode;
-            reclined_mode_.store(cfg_.reclined_mode);
+            // Note: reclined_mode single source of truth is hvr_optics_profile(.local).json via SetReclinedMode;
+            // do not clobber live reclined_mode_ when recenter_nonce or mount offsets hot-reload!
             ahrs_.SetBeta(cfg_.madgwick_beta);
 
             if (cfg_.enable_stereo_vio_6dof != reloaded.enable_stereo_vio_6dof) {
@@ -1005,7 +978,7 @@ void HvrHeadsetTracker::WriteTelemetrySnapshot(
     if (len <= 0 || len >= static_cast<int>(sizeof(json_buf))) return;
 
     // Replace any locale comma decimal separators inside numeric fields just in case host changed C LC_NUMERIC
-    std::wstring wdst = PathToWideSmart(telemetry_path_);
+    std::wstring wdst = Utf8ToWideSmart(telemetry_path_);
     if (wdst.empty()) return;
     std::wstring wtmp = wdst + L".tmp";
     FILE* fp = _wfsopen(wtmp.c_str(), L"wb", _SH_DENYNO);
@@ -1057,7 +1030,7 @@ void HvrHeadsetTracker::MaybeExportPassthroughAiSnapshot(uint64_t presented_fram
         ? (dir.substr(0, slash + 1) + "hvr_passthrough_latest.pgm")
         : "hvr_passthrough_latest.pgm";
 
-    std::wstring wdst = PathToWideSmart(pgm_path);
+    std::wstring wdst = Utf8ToWideSmart(pgm_path);
     if (wdst.empty()) return;
     std::wstring wtmp = wdst + L".tmp";
     FILE* fp = _wfsopen(wtmp.c_str(), L"wb", _SH_DENYNO);

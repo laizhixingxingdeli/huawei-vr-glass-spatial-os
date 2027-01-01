@@ -21,6 +21,10 @@ public:
     static std::string GetEnvString(const char* name);
 };
 
+// UTF-8 <-> UTF-16 wide path/env helpers for Unicode-safe Win32 file & env operations
+std::wstring Utf8ToWideSmart(const std::string& s);
+std::string WideToUtf8(const std::wstring& w);
+
 // Monotonic high-resolution QPC clock in nanoseconds (compatible with XR_KHR_win32_convert_performance_counter_time)
 int64_t GetMonotonicTimeNs();
 int64_t QpcTicksToNs(int64_t qpc_ticks);

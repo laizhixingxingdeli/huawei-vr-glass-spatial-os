@@ -161,9 +161,10 @@ namespace HvrGlass.Input
                 _unityWindowHandle = HvrRawMouseNative.GetActiveWindow();
 #endif
             }
-            catch
+            catch (System.Exception ex)
             {
                 _rawMouseHandle = System.IntPtr.Zero;
+                HvrRuntimeConfigStore.LogWarningRateLimited("raw_mouse_init", $"[HvrUnifiedInput] 初始化 hvr_raw_mouse.dll 失败（回退标准输入）：{ex.Message}");
             }
         }
 
@@ -171,7 +172,8 @@ namespace HvrGlass.Input
         {
             if (_rawMouseHandle != System.IntPtr.Zero)
             {
-                try { HvrRawMouseNative.hvr_raw_mouse_destroy(_rawMouseHandle); } catch { }
+                try { HvrRawMouseNative.hvr_raw_mouse_destroy(_rawMouseHandle); }
+                catch (System.Exception ex) { HvrRuntimeConfigStore.LogWarningRateLimited("raw_mouse_destroy", $"[HvrUnifiedInput] 释放原始鼠标句柄异常：{ex.Message}"); }
                 _rawMouseHandle = System.IntPtr.Zero;
             }
         }

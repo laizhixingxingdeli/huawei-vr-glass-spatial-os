@@ -20,7 +20,7 @@
 
 ## 怎么验证
 ### AI 可验（不需要戴头显）
-- 在 UI、语音或桥接层修改 IPD / 亮度 / 锐化 / 近视度数 → 检查 `native/hvr-openxr-runtime/config/hvr_optics_profile.json` 中 `ipd_meters`、`brightness`、`sharpness`、`left_diopter_deg`、`right_diopter_deg` 原子更新，且 `hvr_runtime_telemetry.json` 在约 100ms 内同步反映新值（如 `left_optical_zoom`、`right_optical_zoom`）。
+- 在 UI、语音或桥接层修改 IPD / 亮度 / 锐化 / 近视度数 → 检查 `native/hvr-openxr-runtime/config/hvr_optics_profile.local.json`（在只读模板 `hvr_optics_profile.json` 之上叠加，已被 `.gitignore` 忽略）中 `ipd_meters`、`brightness`、`sharpness`、`left_diopter_deg`、`right_diopter_deg` 原子更新，且 `hvr_runtime_telemetry.json` 在约 100ms 内同步反映新值（如 `left_optical_zoom`、`right_optical_zoom`）。
 - 在 `vr-player` 按 `T` → 应用状态切换至测试图，桌面镜像窗口截图可见标准方格与色阶靶。
 ### 需要戴头显验证
 - 4 步向导第 2 步左眼青蓝与右眼琥珀游标十字是否在无眼压放松状态下自然重合。
@@ -30,7 +30,7 @@
 - 需连接 CV10 头显进行实机光学合像验收；用户需先将镜筒底部物理屈光旋钮调至单眼最清晰位置。
 
 ## 坑点
-- `hvr_optics_profile.json` 目前被 git 跟踪，程序运行时调节瞳距/亮度/平躺会直接改写该文件：提交代码前注意不要误把个人瞳距提交进仓库，也已知会导致 C++ 测试中校验默认 64mm IPD 的单项断言失败（已登记 `ROADMAP.md` 技术债）。
+- 运行时光学与追踪个人配置统一写入本地覆盖层 `*.local.json`（如 `hvr_optics_profile.local.json`），请勿手动改写 git 跟踪的默认出厂模板 `hvr_optics_profile.json`；`reclined_mode` 亦以光学配置作为唯一真值数据源。
 - 超采样倍率调得过高（如 >1.8×）再叠加 8K 60fps 解码会增加显卡负载，自适应 MSAA 会在高倍率下自动从 4× 降为 2× 保 90Hz。
 
-相关代码：`native/hvr-openxr-runtime/src/compositor/hvr_d3d11_compositor.cpp`、`packages/com.hvrglass.ui/Runtime/System/HvrBinocularCalibrationWizard.cs`、`packages/com.hvrglass.core/Runtime/Core/HvrPassthroughRuntimeBridge.cs`
+相关代码：`native/hvr-openxr-runtime/src/compositor/hvr_d3d11_compositor.cpp`（及 `_shaders.cpp` / `_output.cpp`）、`packages/com.hvrglass.ui/Runtime/System/HvrBinocularCalibrationWizard.cs`、`packages/com.hvrglass.core/Runtime/Core/HvrRuntimeConfigStore.cs`、`HvrPassthroughRuntimeBridge.cs`

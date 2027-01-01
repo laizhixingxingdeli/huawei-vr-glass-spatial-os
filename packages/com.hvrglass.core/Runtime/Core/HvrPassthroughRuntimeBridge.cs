@@ -312,7 +312,7 @@ namespace HvrGlass.Core
             return @"c:\program1\VR";
         }
 
-        public static string ResolveOpticsConfigPath()
+        public static string ResolveOpticsTemplatePath()
         {
             if (!string.IsNullOrEmpty(_cachedOpticsPath) && File.Exists(_cachedOpticsPath))
             {
@@ -329,6 +329,11 @@ namespace HvrGlass.Core
             string root = ResolveWorkspaceRoot();
             _cachedOpticsPath = Path.Combine(root, "native", "hvr-openxr-runtime", "config", "hvr_optics_profile.json");
             return _cachedOpticsPath;
+        }
+
+        public static string ResolveOpticsConfigPath()
+        {
+            return HvrRuntimeConfigStore.DeriveLocalOverridePath(ResolveOpticsTemplatePath());
         }
 
         public static string ResolveTelemetryPath()
@@ -365,8 +370,9 @@ namespace HvrGlass.Core
                 }
             }
 
-            string optPath = ResolveOpticsConfigPath();
-            if (TryReadSharedText(optPath, out string optJson) && !string.IsNullOrEmpty(optJson))
+            string optTemplate = ResolveOpticsTemplatePath();
+            string optWrite = ResolveOpticsConfigPath();
+            if (HvrRuntimeConfigStore.TryReadEffectiveJson(optTemplate, optWrite, out string optJson) && !string.IsNullOrEmpty(optJson))
             {
                 ParseOpticsFields(optJson);
                 if (!foundPt)
@@ -433,16 +439,8 @@ namespace HvrGlass.Core
 
             if (persistToOpticsJson)
             {
-                string optPath = ResolveOpticsConfigPath();
-                if (TryReadSharedText(optPath, out string json) && !string.IsNullOrWhiteSpace(json))
-                {
-                    json = UpsertJsonField(json, ReclinedModeRegex, "reclined_mode", enabled ? "true" : "false");
-                    ok = TryWriteAtomicText(optPath, json);
-                }
-                else
-                {
-                    ok = false;
-                }
+                ok = UpdateOpticsAtomic(json =>
+                    UpsertJsonField(json, ReclinedModeRegex, "reclined_mode", enabled ? "true" : "false"));
             }
 
             if (changed)
@@ -463,6 +461,9 @@ namespace HvrGlass.Core
         {
             float clampedL = Mathf.Round(Mathf.Clamp(leftDeg, 0f, 700f));
             float clampedR = Mathf.Round(Mathf.Clamp(rightDeg, 0f, 700f));
+            bool changed = !Mathf.Approximately(_cachedLeftDiopterDeg, clampedL) ||
+                           !Mathf.Approximately(_cachedRightDiopterDeg, clampedR) ||
+                           _cachedAutoDiopterBalance != autoBalance;
             _cachedLeftDiopterDeg = clampedL;
             _cachedRightDiopterDeg = clampedR;
             _cachedAutoDiopterBalance = autoBalance;
@@ -470,39 +471,36 @@ namespace HvrGlass.Core
             bool ok = true;
             if (persistToOpticsJson)
             {
-                string optPath = ResolveOpticsConfigPath();
-                if (TryReadSharedText(optPath, out string json) && !string.IsNullOrWhiteSpace(json))
+                string lStr = clampedL.ToString("F1", System.Globalization.CultureInfo.InvariantCulture);
+                string rStr = clampedR.ToString("F1", System.Globalization.CultureInfo.InvariantCulture);
+                ok = UpdateOpticsAtomic(json =>
                 {
-                    string lStr = clampedL.ToString("F1", System.Globalization.CultureInfo.InvariantCulture);
-                    string rStr = clampedR.ToString("F1", System.Globalization.CultureInfo.InvariantCulture);
                     json = UpsertJsonField(json, LeftDiopterRegex, "left_diopter_deg", lStr);
                     json = UpsertJsonField(json, RightDiopterRegex, "right_diopter_deg", rStr);
-                    json = UpsertJsonField(json, AutoDiopterRegex, "auto_diopter_balance", autoBalance ? "true" : "false");
-                    ok = TryWriteAtomicText(optPath, json);
-                }
-                else
-                {
-                    ok = false;
-                }
+                    return UpsertJsonField(json, AutoDiopterRegex, "auto_diopter_balance", autoBalance ? "true" : "false");
+                });
             }
 
-            OnDiopterChanged?.Invoke(clampedL, clampedR, autoBalance);
+            if (changed)
+            {
+                OnDiopterChanged?.Invoke(clampedL, clampedR, autoBalance);
+            }
             return ok;
         }
 
         private static string UpsertJsonField(string json, Regex fieldRegex, string key, string rawValueLiteral)
         {
-            if (fieldRegex.IsMatch(json))
-            {
-                return fieldRegex.Replace(json, $"\"{key}\": {rawValueLiteral}", 1);
-            }
+            return HvrRuntimeConfigStore.UpsertField(json, fieldRegex, key, rawValueLiteral);
+        }
 
-            int brace = json.LastIndexOf('}');
-            if (brace > 0)
-            {
-                return json.Substring(0, brace).TrimEnd() + $",\n    \"{key}\": {rawValueLiteral}\n}}\n";
-            }
-            return json;
+        private static bool UpdateOpticsAtomic(Func<string, string> mutator)
+        {
+            return HvrRuntimeConfigStore.UpdateJsonAtomic(ResolveOpticsTemplatePath(), ResolveOpticsConfigPath(), mutator);
+        }
+
+        private static bool UpdateHidAtomic(Func<string, string> mutator)
+        {
+            return HvrRuntimeConfigStore.UpdateJsonAtomic(ResolveHidTemplatePath(), ResolveHidConfigPath(), mutator);
         }
 
         public static bool SetMode(HvrPassthroughMode mode, int optionalTint = -1)
@@ -510,40 +508,25 @@ namespace HvrGlass.Core
             int clamped = Mathf.Clamp((int)mode, 0, 2);
             _cachedMode = (HvrPassthroughMode)clamped;
 
-            string optPath = ResolveOpticsConfigPath();
-            if (!TryReadSharedText(optPath, out string json) || string.IsNullOrWhiteSpace(json))
+            return UpdateOpticsAtomic(json =>
             {
-                return false;
-            }
-
-            if (PassthroughModeRegex.IsMatch(json))
-            {
-                json = PassthroughModeRegex.Replace(json, $"\"passthrough_mode\": {clamped}", 1);
-            }
-            else
-            {
-                int brace = json.LastIndexOf('}');
-                if (brace > 0)
+                json = UpsertJsonField(json, PassthroughModeRegex, "passthrough_mode", clamped.ToString());
+                if (optionalTint >= 0)
                 {
-                    json = json.Substring(0, brace).TrimEnd() + $",\n    \"passthrough_mode\": {clamped}\n}}\n";
+                    int tintVal = optionalTint > 0 ? 1 : 0;
+                    json = UpsertJsonField(json, PassthroughTintRegex, "passthrough_tint", tintVal.ToString());
                 }
-            }
-
-            if (optionalTint >= 0)
-            {
-                int tintVal = optionalTint > 0 ? 1 : 0;
-                if (PassthroughTintRegex.IsMatch(json))
-                {
-                    json = PassthroughTintRegex.Replace(json, $"\"passthrough_tint\": {tintVal}", 1);
-                }
-            }
-
-            return TryWriteAtomicText(optPath, json);
+                return json;
+            });
         }
 
-        public static string ResolveHidConfigPath()
+        public static string ResolveHidTemplatePath()
         {
-            string envPath = Environment.GetEnvironmentVariable("HVR_HID_CONFIG");
+            string envPath = Environment.GetEnvironmentVariable("HVR_HID_PROTOCOL");
+            if (string.IsNullOrWhiteSpace(envPath))
+            {
+                envPath = Environment.GetEnvironmentVariable("HVR_HID_CONFIG");
+            }
             if (!string.IsNullOrWhiteSpace(envPath) && File.Exists(envPath))
             {
                 return envPath;
@@ -553,184 +536,154 @@ namespace HvrGlass.Core
             return Path.Combine(root, "native", "hvr-openxr-runtime", "config", "hvr_hid_protocol.json");
         }
 
+        public static string ResolveHidConfigPath()
+        {
+            return HvrRuntimeConfigStore.DeriveLocalOverridePath(ResolveHidTemplatePath());
+        }
+
         public static bool SetStereoVioEnabled(bool enabled)
         {
-            string hidPath = ResolveHidConfigPath();
-            if (!TryReadSharedText(hidPath, out string json) || string.IsNullOrWhiteSpace(json))
-            {
-                return false;
-            }
-            json = UpsertJsonField(json, EnableVio6DofRegex, "enable_stereo_vio_6dof", enabled ? "true" : "false");
-            return TryWriteAtomicText(hidPath, json);
+            return UpdateHidAtomic(json =>
+                UpsertJsonField(json, EnableVio6DofRegex, "enable_stereo_vio_6dof", enabled ? "true" : "false"));
         }
 
         public static bool SetMountOffsets(float? pitchDeg, float? rollDeg)
         {
-            string hidPath = ResolveHidConfigPath();
-            if (!TryReadSharedText(hidPath, out string json) || string.IsNullOrWhiteSpace(json))
+            return UpdateHidAtomic(json =>
             {
-                return false;
-            }
-            if (pitchDeg.HasValue)
-            {
-                string pStr = Mathf.Clamp(pitchDeg.Value, -25f, 25f).ToString("F2", System.Globalization.CultureInfo.InvariantCulture);
-                json = UpsertJsonField(json, MountPitchRegex, "mount_pitch_offset_deg", pStr);
-            }
-            if (rollDeg.HasValue)
-            {
-                string rStr = Mathf.Clamp(rollDeg.Value, -15f, 15f).ToString("F2", System.Globalization.CultureInfo.InvariantCulture);
-                json = UpsertJsonField(json, MountRollRegex, "mount_roll_offset_deg", rStr);
-            }
-            return TryWriteAtomicText(hidPath, json);
+                if (pitchDeg.HasValue)
+                {
+                    string pStr = Mathf.Clamp(pitchDeg.Value, -25f, 25f).ToString("F2", System.Globalization.CultureInfo.InvariantCulture);
+                    json = UpsertJsonField(json, MountPitchRegex, "mount_pitch_offset_deg", pStr);
+                }
+                if (rollDeg.HasValue)
+                {
+                    string rStr = Mathf.Clamp(rollDeg.Value, -15f, 15f).ToString("F2", System.Globalization.CultureInfo.InvariantCulture);
+                    json = UpsertJsonField(json, MountRollRegex, "mount_roll_offset_deg", rStr);
+                }
+                return json;
+            });
         }
 
         public static bool TriggerHardwareRecenter()
         {
-            string hidPath = ResolveHidConfigPath();
-            if (!TryReadSharedText(hidPath, out string json) || string.IsNullOrWhiteSpace(json))
+            return UpdateHidAtomic(json =>
             {
-                return false;
-            }
-            int nextNonce = 1;
-            Match m = RecenterNonceRegex.Match(json);
-            if (m.Success && int.TryParse(m.Groups[1].Value, out int cur))
-            {
-                nextNonce = cur + 1;
-            }
-            json = UpsertJsonField(json, RecenterNonceRegex, "recenter_nonce", nextNonce.ToString());
-            return TryWriteAtomicText(hidPath, json);
+                int nextNonce = 1;
+                Match m = RecenterNonceRegex.Match(json);
+                if (m.Success && int.TryParse(m.Groups[1].Value, out int cur))
+                {
+                    nextNonce = cur + 1;
+                }
+                return UpsertJsonField(json, RecenterNonceRegex, "recenter_nonce", nextNonce.ToString());
+            });
         }
 
         public static bool SetIpdMillimeters(float ipdMm)
         {
-            string optPath = ResolveOpticsConfigPath();
-            if (!TryReadSharedText(optPath, out string json) || string.IsNullOrWhiteSpace(json))
-            {
-                return false;
-            }
             float meters = Mathf.Clamp(ipdMm, 54f, 74f) * 0.001f;
             string mStr = meters.ToString("F4", System.Globalization.CultureInfo.InvariantCulture);
-            json = UpsertJsonField(json, IpdMetersRegex, "ipd_meters", mStr);
-            return TryWriteAtomicText(optPath, json);
+            return UpdateOpticsAtomic(json => UpsertJsonField(json, IpdMetersRegex, "ipd_meters", mStr));
         }
 
         public static bool SetDistortion(bool? enabled, float? k1Green = null)
         {
-            string optPath = ResolveOpticsConfigPath();
-            if (!TryReadSharedText(optPath, out string json) || string.IsNullOrWhiteSpace(json))
+            return UpdateOpticsAtomic(json =>
             {
-                return false;
-            }
-            if (enabled.HasValue)
-            {
-                json = UpsertJsonField(json, DistortionEnabledRegex, "distortion_enabled", enabled.Value ? "true" : "false");
-            }
-            if (k1Green.HasValue && k1Green.Value >= 0f)
-            {
-                float k1 = Mathf.Clamp(k1Green.Value, 0f, 0.18f);
-                float k1R = Mathf.Clamp(k1 + 0.002f, 0f, 0.20f);
-                float k1B = Mathf.Clamp(k1 - 0.002f, 0f, 0.18f);
-                json = UpsertJsonField(json, K1RedRegex, "k1_red", k1R.ToString("F4", System.Globalization.CultureInfo.InvariantCulture));
-                json = UpsertJsonField(json, K1GreenRegex, "k1_green", k1.ToString("F4", System.Globalization.CultureInfo.InvariantCulture));
-                json = UpsertJsonField(json, K1BlueRegex, "k1_blue", k1B.ToString("F4", System.Globalization.CultureInfo.InvariantCulture));
-            }
-            return TryWriteAtomicText(optPath, json);
+                if (enabled.HasValue)
+                {
+                    json = UpsertJsonField(json, DistortionEnabledRegex, "distortion_enabled", enabled.Value ? "true" : "false");
+                }
+                if (k1Green.HasValue && k1Green.Value >= 0f)
+                {
+                    float k1 = Mathf.Clamp(k1Green.Value, 0f, 0.18f);
+                    float k1R = Mathf.Clamp(k1 + 0.002f, 0f, 0.20f);
+                    float k1B = Mathf.Clamp(k1 - 0.002f, 0f, 0.18f);
+                    json = UpsertJsonField(json, K1RedRegex, "k1_red", k1R.ToString("F4", System.Globalization.CultureInfo.InvariantCulture));
+                    json = UpsertJsonField(json, K1GreenRegex, "k1_green", k1.ToString("F4", System.Globalization.CultureInfo.InvariantCulture));
+                    json = UpsertJsonField(json, K1BlueRegex, "k1_blue", k1B.ToString("F4", System.Globalization.CultureInfo.InvariantCulture));
+                }
+                return json;
+            });
         }
 
         public static bool SetLensCenterOffset(float? offsetX, float? offsetY)
         {
-            string optPath = ResolveOpticsConfigPath();
-            if (!TryReadSharedText(optPath, out string json) || string.IsNullOrWhiteSpace(json))
+            return UpdateOpticsAtomic(json =>
             {
-                return false;
-            }
-            if (offsetX.HasValue)
-            {
-                string xStr = Mathf.Clamp(offsetX.Value, -0.15f, 0.15f).ToString("F4", System.Globalization.CultureInfo.InvariantCulture);
-                json = UpsertJsonField(json, LensCenterXRegex, "lens_center_offset_x", xStr);
-            }
-            if (offsetY.HasValue)
-            {
-                string yStr = Mathf.Clamp(offsetY.Value, -0.15f, 0.15f).ToString("F4", System.Globalization.CultureInfo.InvariantCulture);
-                json = UpsertJsonField(json, LensCenterYRegex, "lens_center_offset_y", yStr);
-            }
-            return TryWriteAtomicText(optPath, json);
+                if (offsetX.HasValue)
+                {
+                    string xStr = Mathf.Clamp(offsetX.Value, -0.15f, 0.15f).ToString("F4", System.Globalization.CultureInfo.InvariantCulture);
+                    json = UpsertJsonField(json, LensCenterXRegex, "lens_center_offset_x", xStr);
+                }
+                if (offsetY.HasValue)
+                {
+                    string yStr = Mathf.Clamp(offsetY.Value, -0.15f, 0.15f).ToString("F4", System.Globalization.CultureInfo.InvariantCulture);
+                    json = UpsertJsonField(json, LensCenterYRegex, "lens_center_offset_y", yStr);
+                }
+                return json;
+            });
         }
 
         public static bool SetLensCenterVerticalDiff(float yDiff)
         {
-            string optPath = ResolveOpticsConfigPath();
-            if (!TryReadSharedText(optPath, out string json) || string.IsNullOrWhiteSpace(json))
-            {
-                return false;
-            }
             string dStr = Mathf.Clamp(yDiff, -0.08f, 0.08f).ToString("F4", System.Globalization.CultureInfo.InvariantCulture);
-            json = UpsertJsonField(json, LensCenterYDiffRegex, "lens_center_offset_y_diff", dStr);
-            return TryWriteAtomicText(optPath, json);
+            return UpdateOpticsAtomic(json => UpsertJsonField(json, LensCenterYDiffRegex, "lens_center_offset_y_diff", dStr));
         }
 
         public static bool SetFovDegrees(float fovHalfDeg)
         {
-            string optPath = ResolveOpticsConfigPath();
-            if (!TryReadSharedText(optPath, out string json) || string.IsNullOrWhiteSpace(json))
-            {
-                return false;
-            }
             string fStr = Mathf.Clamp(fovHalfDeg, 32.0f, 46.0f).ToString("F1", System.Globalization.CultureInfo.InvariantCulture);
-            json = UpsertJsonField(json, FovLeftRegex, "fov_left_deg", fStr);
-            json = UpsertJsonField(json, FovRightRegex, "fov_right_deg", fStr);
-            json = UpsertJsonField(json, FovUpRegex, "fov_up_deg", fStr);
-            json = UpsertJsonField(json, FovDownRegex, "fov_down_deg", fStr);
-            return TryWriteAtomicText(optPath, json);
+            return UpdateOpticsAtomic(json =>
+            {
+                json = UpsertJsonField(json, FovLeftRegex, "fov_left_deg", fStr);
+                json = UpsertJsonField(json, FovRightRegex, "fov_right_deg", fStr);
+                json = UpsertJsonField(json, FovUpRegex, "fov_up_deg", fStr);
+                return UpsertJsonField(json, FovDownRegex, "fov_down_deg", fStr);
+            });
         }
 
         public static bool SetEyeScaleTrim(float leftTrim, float rightTrim)
         {
-            string optPath = ResolveOpticsConfigPath();
-            if (!TryReadSharedText(optPath, out string json) || string.IsNullOrWhiteSpace(json))
-            {
-                return false;
-            }
             string lStr = Mathf.Clamp(leftTrim, -0.06f, 0.06f).ToString("F4", System.Globalization.CultureInfo.InvariantCulture);
             string rStr = Mathf.Clamp(rightTrim, -0.06f, 0.06f).ToString("F4", System.Globalization.CultureInfo.InvariantCulture);
-            json = UpsertJsonField(json, LeftEyeScaleTrimRegex, "left_eye_scale_trim", lStr);
-            json = UpsertJsonField(json, RightEyeScaleTrimRegex, "right_eye_scale_trim", rStr);
-            return TryWriteAtomicText(optPath, json);
+            return UpdateOpticsAtomic(json =>
+            {
+                json = UpsertJsonField(json, LeftEyeScaleTrimRegex, "left_eye_scale_trim", lStr);
+                return UpsertJsonField(json, RightEyeScaleTrimRegex, "right_eye_scale_trim", rStr);
+            });
         }
 
         public static bool ResetOpticsToCv10Defaults()
         {
-            string optPath = ResolveOpticsConfigPath();
-            if (!TryReadSharedText(optPath, out string json) || string.IsNullOrWhiteSpace(json))
-            {
-                return false;
-            }
-            json = UpsertJsonField(json, IpdMetersRegex, "ipd_meters", "0.0640");
-            json = UpsertJsonField(json, FovLeftRegex, "fov_left_deg", "37.5");
-            json = UpsertJsonField(json, FovRightRegex, "fov_right_deg", "37.5");
-            json = UpsertJsonField(json, FovUpRegex, "fov_up_deg", "37.5");
-            json = UpsertJsonField(json, FovDownRegex, "fov_down_deg", "37.5");
-            json = UpsertJsonField(json, DistortionEnabledRegex, "distortion_enabled", "true");
-            json = UpsertJsonField(json, K1RedRegex, "k1_red", "0.0220");
-            json = UpsertJsonField(json, K1GreenRegex, "k1_green", "0.0210");
-            json = UpsertJsonField(json, K1BlueRegex, "k1_blue", "0.0200");
-            json = UpsertJsonField(json, K2RedRegex, "k2_red", "0.0020");
-            json = UpsertJsonField(json, K2GreenRegex, "k2_green", "0.0020");
-            json = UpsertJsonField(json, K2BlueRegex, "k2_blue", "0.0020");
-            json = UpsertJsonField(json, LensCenterXRegex, "lens_center_offset_x", "0.0000");
-            json = UpsertJsonField(json, LensCenterYRegex, "lens_center_offset_y", "0.0000");
-            json = UpsertJsonField(json, LensCenterYDiffRegex, "lens_center_offset_y_diff", "0.0000");
-            json = UpsertJsonField(json, LeftDiopterRegex, "left_diopter_deg", "0.0");
-            json = UpsertJsonField(json, RightDiopterRegex, "right_diopter_deg", "0.0");
-            json = UpsertJsonField(json, AutoDiopterRegex, "auto_diopter_balance", "true");
-            json = UpsertJsonField(json, LeftEyeScaleTrimRegex, "left_eye_scale_trim", "0.0000");
-            json = UpsertJsonField(json, RightEyeScaleTrimRegex, "right_eye_scale_trim", "0.0000");
-            json = UpsertJsonField(json, SharpnessRegex, "sharpness", "0.45");
-            json = UpsertJsonField(json, BrightnessRegex, "brightness", "1.10");
             _cachedLeftDiopterDeg = 0f;
             _cachedRightDiopterDeg = 0f;
             _cachedAutoDiopterBalance = true;
-            return TryWriteAtomicText(optPath, json);
+            return UpdateOpticsAtomic(json =>
+            {
+                json = UpsertJsonField(json, IpdMetersRegex, "ipd_meters", "0.0640");
+                json = UpsertJsonField(json, FovLeftRegex, "fov_left_deg", "37.5");
+                json = UpsertJsonField(json, FovRightRegex, "fov_right_deg", "37.5");
+                json = UpsertJsonField(json, FovUpRegex, "fov_up_deg", "37.5");
+                json = UpsertJsonField(json, FovDownRegex, "fov_down_deg", "37.5");
+                json = UpsertJsonField(json, DistortionEnabledRegex, "distortion_enabled", "true");
+                json = UpsertJsonField(json, K1RedRegex, "k1_red", "0.0220");
+                json = UpsertJsonField(json, K1GreenRegex, "k1_green", "0.0210");
+                json = UpsertJsonField(json, K1BlueRegex, "k1_blue", "0.0200");
+                json = UpsertJsonField(json, K2RedRegex, "k2_red", "0.0020");
+                json = UpsertJsonField(json, K2GreenRegex, "k2_green", "0.0020");
+                json = UpsertJsonField(json, K2BlueRegex, "k2_blue", "0.0020");
+                json = UpsertJsonField(json, LensCenterXRegex, "lens_center_offset_x", "0.0000");
+                json = UpsertJsonField(json, LensCenterYRegex, "lens_center_offset_y", "0.0000");
+                json = UpsertJsonField(json, LensCenterYDiffRegex, "lens_center_offset_y_diff", "0.0000");
+                json = UpsertJsonField(json, LeftDiopterRegex, "left_diopter_deg", "0.0");
+                json = UpsertJsonField(json, RightDiopterRegex, "right_diopter_deg", "0.0");
+                json = UpsertJsonField(json, AutoDiopterRegex, "auto_diopter_balance", "true");
+                json = UpsertJsonField(json, LeftEyeScaleTrimRegex, "left_eye_scale_trim", "0.0000");
+                json = UpsertJsonField(json, RightEyeScaleTrimRegex, "right_eye_scale_trim", "0.0000");
+                json = UpsertJsonField(json, SharpnessRegex, "sharpness", "0.45");
+                return UpsertJsonField(json, BrightnessRegex, "brightness", "1.10");
+            });
         }
 
         public static HvrLiveOpticsSnapshot ReadLiveOpticsSnapshot()
@@ -740,8 +693,7 @@ namespace HvrGlass.Core
             snap.RightDiopterDeg = _cachedRightDiopterDeg;
             snap.AutoDiopterBalance = _cachedAutoDiopterBalance;
 
-            string optPath = ResolveOpticsConfigPath();
-            if (TryReadSharedText(optPath, out string json) && !string.IsNullOrWhiteSpace(json))
+            if (HvrRuntimeConfigStore.TryReadEffectiveJson(ResolveOpticsTemplatePath(), ResolveOpticsConfigPath(), out string json) && !string.IsNullOrWhiteSpace(json))
             {
                 ParseOpticsFields(json);
                 snap.LeftDiopterDeg = _cachedLeftDiopterDeg;
@@ -761,8 +713,7 @@ namespace HvrGlass.Core
                 if (TryMatchFloat(json, BrightnessRegex, out float br)) snap.Brightness = Mathf.Clamp(br, 0.65f, 1.65f);
             }
 
-            string hidPath = ResolveHidConfigPath();
-            if (TryReadSharedText(hidPath, out string hidJson) && !string.IsNullOrWhiteSpace(hidJson))
+            if (HvrRuntimeConfigStore.TryReadEffectiveJson(ResolveHidTemplatePath(), ResolveHidConfigPath(), out string hidJson) && !string.IsNullOrWhiteSpace(hidJson))
             {
                 if (TryMatchBool(hidJson, EnableVio6DofRegex, out bool vio)) snap.StereoVio6DofEnabled = vio;
                 if (TryMatchFloat(hidJson, MountPitchRegex, out float mp)) snap.MountPitchDeg = Mathf.Clamp(mp, -25f, 25f);
@@ -790,22 +741,21 @@ namespace HvrGlass.Core
 
         public static bool SetPassthroughStyle(float? opacity, int? tint)
         {
-            string optPath = ResolveOpticsConfigPath();
-            if (!TryReadSharedText(optPath, out string json) || string.IsNullOrWhiteSpace(json))
+            return UpdateOpticsAtomic(json =>
             {
-                return false;
-            }
-            if (opacity.HasValue && opacity.Value > 0f)
-            {
-                float op = opacity.Value > 1.5f ? Mathf.Clamp(opacity.Value / 100f, 0.20f, 1.0f) : Mathf.Clamp(opacity.Value, 0.20f, 1.0f);
-                json = UpsertJsonField(json, PassthroughOpacityRegex, "passthrough_opacity", op.ToString("F2", System.Globalization.CultureInfo.InvariantCulture));
-            }
-            if (tint.HasValue && tint.Value >= 0)
-            {
-                int tVal = tint.Value > 0 ? 1 : 0;
-                json = UpsertJsonField(json, PassthroughTintRegex, "passthrough_tint", tVal.ToString());
-            }
-            return TryWriteAtomicText(optPath, json);
+                if (opacity.HasValue && opacity.Value > 0f)
+                {
+                    float raw = opacity.Value > 1.5f ? (opacity.Value / 100f) : opacity.Value;
+                    float op = Mathf.Clamp(raw, HvrRuntimeConfigStore.MinPassthroughOpacity, HvrRuntimeConfigStore.MaxPassthroughOpacity);
+                    json = UpsertJsonField(json, PassthroughOpacityRegex, "passthrough_opacity", op.ToString("F2", System.Globalization.CultureInfo.InvariantCulture));
+                }
+                if (tint.HasValue && tint.Value >= 0)
+                {
+                    int tVal = tint.Value > 0 ? 1 : 0;
+                    json = UpsertJsonField(json, PassthroughTintRegex, "passthrough_tint", tVal.ToString());
+                }
+                return json;
+            });
         }
 
         public static HvrPassthroughMode CycleMode()
@@ -818,59 +768,7 @@ namespace HvrGlass.Core
 
         private static bool TryReadSharedText(string path, out string content)
         {
-            content = null;
-            if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
-            {
-                return false;
-            }
-
-            try
-            {
-                using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
-                using (var sr = new StreamReader(fs, Encoding.UTF8))
-                {
-                    content = sr.ReadToEnd();
-                    return true;
-                }
-            }
-            catch
-            {
-                return false;
-            }
-        }
-
-#if UNITY_STANDALONE_WIN || UNITY_EDITOR_WIN
-        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-        private static extern bool MoveFileExW(string lpExistingFileName, string lpNewFileName, uint dwFlags);
-        private const uint MOVEFILE_REPLACE_EXISTING = 0x1u;
-#endif
-
-        private static bool TryWriteAtomicText(string path, string content)
-        {
-            try
-            {
-                string dir = Path.GetDirectoryName(path);
-                if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
-                {
-                    Directory.CreateDirectory(dir);
-                }
-
-                string tmp = path + ".pt.tmp";
-                File.WriteAllText(tmp, content, new UTF8Encoding(false));
-#if UNITY_STANDALONE_WIN || UNITY_EDITOR_WIN
-                if (MoveFileExW(tmp, path, MOVEFILE_REPLACE_EXISTING))
-                {
-                    return true;
-                }
-#endif
-                File.Copy(tmp, path, true);
-                File.Delete(tmp);
-                return true;
-            }
-            catch
-            {
-                return false;
-            }
+            return HvrRuntimeConfigStore.TryReadSharedText(path, out content);
         }
     }
 }

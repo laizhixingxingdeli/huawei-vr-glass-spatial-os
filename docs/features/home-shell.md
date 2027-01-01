@@ -35,4 +35,4 @@
 ## 坑点
 - 当内置网页输入框或软键盘处于文本输入焦点时（`SuppressKeyboardSelect = true`），字母/空格/回车键会交给输入法打字，此时不要误以为单键快捷键失灵（`Home` / `Esc` 仍可随时退回）。
 
-相关代码：`apps/vr-home/Assets/_App/Scripts/AppController.cs`、`UI/VrHomeDashboardPanel.cs`、`packages/com.hvrglass.ui/Runtime/System/HvrUnifiedSystemDock.cs`、`HvrControlCenterPanel.cs`、`HvrSpatialVirtualKeyboard.cs`
+相关代码：`apps/vr-home/Assets/_App/Scripts/AppController.cs`（及 `.ControlCenter.cs` / `.Voice.cs` / `.AiAgent.cs`）、`UI/VrHomeDashboardPanel.cs`、`packages/com.hvrglass.ui/Runtime/System/HvrUnifiedSystemDock.cs`、`HvrControlCenterPanel.cs`、`HvrSpatialVirtualKeyboard.cs`

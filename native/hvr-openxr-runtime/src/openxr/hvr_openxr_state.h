@@ -95,6 +95,8 @@ struct OpenXrSession {
 
     std::unique_ptr<D3D11StereoCompositor> compositor;
     std::vector<OpenXrActionSet*> attached_action_sets;
+    std::vector<OpenXrSpace*> spaces;
+    std::vector<OpenXrSwapchain*> swapchains;
     HvrControllerState cached_controllers[2]{};
     HvrControllerState prev_controllers[2]{};
     bool has_synced_actions = false;
@@ -124,6 +126,8 @@ struct OpenXrInstance {
     XrPath active_profile_right = XR_NULL_PATH;
 
     OpenXrSession* active_session = nullptr;
+    std::vector<OpenXrSession*> sessions;
+    std::vector<OpenXrActionSet*> action_sets;
 
     XrPath InternPath(const std::string& s) {
         auto it = str_to_path.find(s);

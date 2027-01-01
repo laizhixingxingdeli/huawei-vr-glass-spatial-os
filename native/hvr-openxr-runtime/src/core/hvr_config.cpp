@@ -10,33 +10,62 @@
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
-#include <fstream>
-#include <sstream>
+#include <cstring>
 #include <unordered_map>
 
 namespace hvr {
 
 namespace {
 
-std::wstring ToWidePathSmart(const std::string& s) {
-    if (s.empty()) return {};
-    int need = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s.c_str(), -1, nullptr, 0);
-    UINT cp = CP_UTF8;
-    if (need <= 0) {
-        cp = CP_ACP;
-        need = MultiByteToWideChar(CP_ACP, 0, s.c_str(), -1, nullptr, 0);
-    }
-    if (need <= 1) return {};
-    std::wstring w(static_cast<size_t>(need - 1), L'\0');
-    MultiByteToWideChar(cp, 0, s.c_str(), -1, w.data(), need);
-    return w;
-}
-
 bool FileExists(const std::string& path) {
-    std::wstring wp = ToWidePathSmart(path);
+    std::wstring wp = Utf8ToWideSmart(path);
     if (wp.empty()) return false;
     DWORD attr = GetFileAttributesW(wp.c_str());
     return (attr != INVALID_FILE_ATTRIBUTES) && ((attr & FILE_ATTRIBUTE_DIRECTORY) == 0);
+}
+
+// Read UTF-8 text file with FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE
+// so concurrent MoveFileExW atomic replacements from Unity never hit sharing violations.
+bool ReadSharedTextFile(const std::string& path, std::string& out_text) {
+    out_text.clear();
+    if (path.empty()) return false;
+    std::wstring wp = Utf8ToWideSmart(path);
+    if (wp.empty()) return false;
+
+    HANDLE hf = CreateFileW(
+        wp.c_str(),
+        GENERIC_READ,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr,
+        OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL,
+        nullptr);
+    if (hf == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+
+    LARGE_INTEGER sz{};
+    if (!GetFileSizeEx(hf, &sz) || sz.QuadPart < 0 || sz.QuadPart > (8LL * 1024 * 1024)) {
+        CloseHandle(hf);
+        return false;
+    }
+
+    const DWORD to_read = static_cast<DWORD>(sz.QuadPart);
+    out_text.resize(to_read);
+    DWORD total_read = 0;
+    while (total_read < to_read) {
+        DWORD chunk = 0;
+        if (!ReadFile(hf, out_text.data() + total_read, to_read - total_read, &chunk, nullptr)) {
+            CloseHandle(hf);
+            out_text.clear();
+            return false;
+        }
+        if (chunk == 0) break;
+        total_read += chunk;
+    }
+    CloseHandle(hf);
+    out_text.resize(total_read);
+    return true;
 }
 
 // Minimal flat JSON key-value parser (strings, numbers, booleans) — zero external dependencies
@@ -180,6 +209,74 @@ std::vector<uint8_t> ParseHexBytes(const std::string& hex_str) {
     return out;
 }
 
+std::string DeriveLocalOverridePath(const std::string& base_path) {
+    if (base_path.size() <= 5) return {};
+    auto ends_with_ci = [&](const char* suffix) {
+        size_t slen = std::strlen(suffix);
+        if (base_path.size() < slen) return false;
+        size_t off = base_path.size() - slen;
+        for (size_t i = 0; i < slen; ++i) {
+            char a = static_cast<char>(std::tolower(static_cast<unsigned char>(base_path[off + i])));
+            char b = static_cast<char>(std::tolower(static_cast<unsigned char>(suffix[i])));
+            if (a != b) return false;
+        }
+        return true;
+    };
+    if (ends_with_ci(".local.json")) return {};
+    if (!ends_with_ci(".json")) return {};
+    return base_path.substr(0, base_path.size() - 5) + ".local.json";
+}
+
+uint64_t GetEffectiveConfigStamp(const std::string& base_path) {
+    if (base_path.empty()) return 0;
+    std::wstring wbase = Utf8ToWideSmart(base_path);
+    if (wbase.empty()) return 0;
+    WIN32_FILE_ATTRIBUTE_DATA fad_base{};
+    if (!GetFileAttributesExW(wbase.c_str(), GetFileExInfoStandard, &fad_base)) {
+        return 0;
+    }
+    if (fad_base.nFileSizeHigh == 0 && fad_base.nFileSizeLow < 24) {
+        return 0; // Mid-write truncated file
+    }
+    uint64_t base_mt = ((static_cast<uint64_t>(fad_base.ftLastWriteTime.dwHighDateTime) << 32) |
+                        fad_base.ftLastWriteTime.dwLowDateTime) ^
+                       (static_cast<uint64_t>(fad_base.nFileSizeLow) * 0x9E3779B185EBCA87ULL);
+
+    std::string local_path = DeriveLocalOverridePath(base_path);
+    if (!local_path.empty()) {
+        std::wstring wlocal = Utf8ToWideSmart(local_path);
+        WIN32_FILE_ATTRIBUTE_DATA fad_local{};
+        if (!wlocal.empty() && GetFileAttributesExW(wlocal.c_str(), GetFileExInfoStandard, &fad_local)) {
+            if (fad_local.nFileSizeHigh == 0 && fad_local.nFileSizeLow < 2) {
+                return 0; // Mid-write empty override file
+            }
+            uint64_t local_mt = ((static_cast<uint64_t>(fad_local.ftLastWriteTime.dwHighDateTime) << 32) |
+                                 fad_local.ftLastWriteTime.dwLowDateTime) ^
+                                (static_cast<uint64_t>(fad_local.nFileSizeLow) * 0xC2B2AE3D27D4EB4FULL);
+            return base_mt ^ (local_mt * 0x9E3779B97F4A7C15ULL + 0x517CC1B727220A95ULL);
+        }
+    }
+    return base_mt;
+}
+
+bool LoadEffectiveOpticsProfile(const std::string& base_path, HvrOpticsProfile& p) {
+    bool ok = LoadOpticsProfile(base_path, p);
+    std::string local_path = DeriveLocalOverridePath(base_path);
+    if (!local_path.empty() && FileExists(local_path)) {
+        ok = LoadOpticsProfile(local_path, p) || ok;
+    }
+    return ok;
+}
+
+bool LoadEffectiveHidProtocolConfig(const std::string& base_path, HvrHidProtocolConfig& c) {
+    bool ok = LoadHidProtocolConfig(base_path, c);
+    std::string local_path = DeriveLocalOverridePath(base_path);
+    if (!local_path.empty() && FileExists(local_path)) {
+        ok = LoadHidProtocolConfig(local_path, c) || ok;
+    }
+    return ok;
+}
+
 std::string ResolveConfigFile(const char* env_override_var, const std::string& filename) {
     std::string env_path = Logger::GetEnvString(env_override_var);
     if (!env_path.empty() && FileExists(env_path)) {
@@ -203,14 +300,9 @@ std::string ResolveConfigFile(const char* env_override_var, const std::string& f
 }
 
 bool LoadOpticsProfile(const std::string& path, HvrOpticsProfile& p) {
-    if (path.empty()) return false;
-    std::wstring wp = ToWidePathSmart(path);
-    if (wp.empty()) return false;
-    std::ifstream ifs(wp);
-    if (!ifs.good()) return false;
-    std::stringstream ss;
-    ss << ifs.rdbuf();
-    auto m = ParseFlatJson(ss.str());
+    std::string raw_json;
+    if (!ReadSharedTextFile(path, raw_json)) return false;
+    auto m = ParseFlatJson(raw_json);
     if (m.empty()) return false;
 
     TryGetString(m, "device_name", p.device_name);
@@ -292,14 +384,9 @@ bool LoadOpticsProfile(const std::string& path, HvrOpticsProfile& p) {
 }
 
 bool LoadHidProtocolConfig(const std::string& path, HvrHidProtocolConfig& c) {
-    if (path.empty()) return false;
-    std::wstring wp = ToWidePathSmart(path);
-    if (wp.empty()) return false;
-    std::ifstream ifs(wp);
-    if (!ifs.good()) return false;
-    std::stringstream ss;
-    ss << ifs.rdbuf();
-    auto m = ParseFlatJson(ss.str());
+    std::string raw_json;
+    if (!ReadSharedTextFile(path, raw_json)) return false;
+    auto m = ParseFlatJson(raw_json);
     if (m.empty()) return false;
 
     int tmp = 0;

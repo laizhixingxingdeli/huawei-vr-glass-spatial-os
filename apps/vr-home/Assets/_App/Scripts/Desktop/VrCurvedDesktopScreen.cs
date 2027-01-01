@@ -319,7 +319,10 @@ namespace HvrApps.VrHome.Desktop
                     HvrDesktopCaptureNative.hvr_cap_set_unity_target_texture(_capHandle, IntPtr.Zero);
                     HvrDesktopCaptureNative.hvr_cap_destroy(_capHandle);
                 }
-                catch { }
+                catch (Exception ex)
+                {
+                    HvrRuntimeConfigStore.LogWarningRateLimited("cap_destroy", $"[VrCurvedDesktopScreen] 释放桌面捕获句柄异常：{ex.Message}");
+                }
                 _capHandle = IntPtr.Zero;
                 _capSessionId = 0;
             }
@@ -337,12 +340,14 @@ namespace HvrApps.VrHome.Desktop
             if (_wasLaserLeftDown)
             {
                 _wasLaserLeftDown = false;
-                try { HvrDesktopCaptureNative.hvr_cap_inject_mouse_button(0, 0); } catch { }
+                try { HvrDesktopCaptureNative.hvr_cap_inject_mouse_button(0, 0); }
+                catch (Exception ex) { HvrRuntimeConfigStore.LogWarningRateLimited("cap_mouse_up", $"[VrCurvedDesktopScreen] 释放左键注入异常：{ex.Message}"); }
             }
             if (_wasLaserRightDown)
             {
                 _wasLaserRightDown = false;
-                try { HvrDesktopCaptureNative.hvr_cap_inject_mouse_button(1, 0); } catch { }
+                try { HvrDesktopCaptureNative.hvr_cap_inject_mouse_button(1, 0); }
+                catch (Exception ex) { HvrRuntimeConfigStore.LogWarningRateLimited("cap_mouse_up", $"[VrCurvedDesktopScreen] 释放右键注入异常：{ex.Message}"); }
             }
         }
 

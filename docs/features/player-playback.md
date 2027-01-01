@@ -35,4 +35,4 @@
 ## 坑点
 - 打开二级完整设置或 4 步双目标定向导时，底部播控栏会自动柔和淡出以避免两层玻璃文字重叠透字；关闭抽屉后播控栏自动恢复。
 
-相关代码：`native/hvr-video-decoder/src/hvr_dxva_player.cpp`、`apps/vr-player/Assets/_App/Scripts/Playback/VrDxvaVideoBackend.cs`、`VrHybridVideoBackend.cs`、`UI/VrPlayerControlBar.cs`、`Media/VrSubtitleEngine.cs`
+相关代码：`apps/vr-player/Assets/_App/Scripts/AppController.cs`（及 `.Playback.cs` / `.Voice.cs` / `.AiAgent.cs` / `.ControlCenter.cs`）、`native/hvr-video-decoder/src/hvr_dxva_player.cpp`、`apps/vr-player/Assets/_App/Scripts/Playback/VrDxvaVideoBackend.cs`、`VrHybridVideoBackend.cs`、`UI/VrPlayerControlBar.cs`、`Media/VrSubtitleEngine.cs`

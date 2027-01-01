@@ -71,6 +71,7 @@ native/hvr-vr-browser/third_party/webview2/
 
 # Local secrets, API keys, cookies, runtime logs & live telemetry
 config/hvr_ai_assistant.json
+native/hvr-openxr-runtime/config/*.local.json
 .env
 *.log
 *telemetry*.json
