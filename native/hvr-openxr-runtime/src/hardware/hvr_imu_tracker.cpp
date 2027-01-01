@@ -333,8 +333,9 @@ bool HvrHeadsetTracker::Start(const HvrHidProtocolConfig& hid_cfg, float standin
     hid_config_path_ = ResolveConfigFile("HVR_HID_PROTOCOL", "hvr_hid_protocol.json");
     last_hid_cfg_mtime_ = 0;
     if (!hid_config_path_.empty()) {
+        std::wstring wpath = Utf8ToWideSmart(hid_config_path_);
         WIN32_FILE_ATTRIBUTE_DATA fad{};
-        if (GetFileAttributesExA(hid_config_path_.c_str(), GetFileExInfoStandard, &fad)) {
+        if (!wpath.empty() && GetFileAttributesExW(wpath.c_str(), GetFileExInfoStandard, &fad)) {
             last_hid_cfg_mtime_ = (static_cast<uint64_t>(fad.ftLastWriteTime.dwHighDateTime) << 32) |
                                   fad.ftLastWriteTime.dwLowDateTime;
         }

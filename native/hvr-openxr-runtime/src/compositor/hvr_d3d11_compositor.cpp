@@ -631,8 +631,9 @@ bool D3D11StereoCompositor::Initialize(ID3D11Device* client_device, const HvrOpt
     optics_config_path_ = ResolveConfigFile("HVR_OPTICS_PROFILE", "hvr_optics_profile.json");
     last_optics_mtime_ = 0;
     if (!optics_config_path_.empty()) {
+        std::wstring wpath = Utf8ToWideSmart(optics_config_path_);
         WIN32_FILE_ATTRIBUTE_DATA fad{};
-        if (GetFileAttributesExA(optics_config_path_.c_str(), GetFileExInfoStandard, &fad)) {
+        if (!wpath.empty() && GetFileAttributesExW(wpath.c_str(), GetFileExInfoStandard, &fad)) {
             last_optics_mtime_ = (static_cast<uint64_t>(fad.ftLastWriteTime.dwHighDateTime) << 32) |
                                  fad.ftLastWriteTime.dwLowDateTime;
         }
@@ -1629,8 +1630,10 @@ int64_t D3D11StereoCompositor::WaitNextFrame(int64_t& out_predicted_period_ns) {
 
 void D3D11StereoCompositor::CheckHotReloadOptics() {
     if (optics_config_path_.empty()) return;
+    std::wstring wpath = Utf8ToWideSmart(optics_config_path_);
+    if (wpath.empty()) return;
     WIN32_FILE_ATTRIBUTE_DATA fad{};
-    if (!GetFileAttributesExA(optics_config_path_.c_str(), GetFileExInfoStandard, &fad)) return;
+    if (!GetFileAttributesExW(wpath.c_str(), GetFileExInfoStandard, &fad)) return;
     if (fad.nFileSizeHigh == 0 && fad.nFileSizeLow < 24) return;
     uint64_t mt = (static_cast<uint64_t>(fad.ftLastWriteTime.dwHighDateTime) << 32) |
                   fad.ftLastWriteTime.dwLowDateTime;

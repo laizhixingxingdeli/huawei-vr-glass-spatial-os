@@ -377,6 +377,7 @@ XrResult XRAPI_CALL hvr_xrCreateInstance(const XrInstanceCreateInfo* createInfo,
         } else {
             HVR_LOG_ERROR("OpenXR", "Requested unsupported extension: %s", ext);
             delete inst;
+            Logger::Shutdown();
             return XR_ERROR_EXTENSION_NOT_PRESENT;
         }
     }
@@ -402,12 +403,113 @@ XrResult XRAPI_CALL hvr_xrCreateInstance(const XrInstanceCreateInfo* createInfo,
     return XR_SUCCESS;
 }
 
+void ReleaseSwapchainResources(OpenXrSwapchain* sc) {
+    if (!sc) return;
+    for (auto* t : sc->images) {
+        if (t) {
+            if (sc->session && sc->session->compositor) {
+                sc->session->compositor->InvalidateTextureCache(t);
+            }
+            t->Release();
+        }
+    }
+    sc->images.clear();
+}
+
+// Caller holds inst->mutex
+void DestroyActionSetLocked(OpenXrInstance* inst, OpenXrActionSet* as) {
+    if (!as) return;
+    if (inst) {
+        for (auto* sess : inst->sessions) {
+            if (!sess) continue;
+            auto& att = sess->attached_action_sets;
+            att.erase(std::remove(att.begin(), att.end(), as), att.end());
+            for (auto* sp : sess->spaces) {
+                if (sp && sp->action && sp->action->action_set == as) {
+                    sp->action = nullptr;
+                }
+            }
+        }
+        for (auto& kv : inst->suggested_bindings) {
+            auto& vec = kv.second;
+            vec.erase(
+                std::remove_if(vec.begin(), vec.end(), [as](const ActionBindingEntry& e) {
+                    auto* a = reinterpret_cast<OpenXrAction*>(e.action);
+                    return a && a->action_set == as;
+                }),
+                vec.end());
+        }
+        auto& sets = inst->action_sets;
+        sets.erase(std::remove(sets.begin(), sets.end(), as), sets.end());
+    }
+    for (auto* act : as->actions) {
+        delete act;
+    }
+    as->actions.clear();
+    delete as;
+}
+
+void DestroySessionInternal(OpenXrSession* sess) {
+    if (!sess) return;
+    auto* inst = sess->instance;
+    std::vector<OpenXrSwapchain*> owned_swapchains;
+    std::vector<OpenXrSpace*> owned_spaces;
+    if (inst) {
+        inst->tracker.StopCamera6DoF();
+        std::lock_guard<std::mutex> lock(inst->mutex);
+        if (inst->active_session == sess) inst->active_session = nullptr;
+        auto& slist = inst->sessions;
+        slist.erase(std::remove(slist.begin(), slist.end(), sess), slist.end());
+        owned_swapchains.swap(sess->swapchains);
+        owned_spaces.swap(sess->spaces);
+    } else {
+        owned_swapchains.swap(sess->swapchains);
+        owned_spaces.swap(sess->spaces);
+    }
+
+    for (auto* sc : owned_swapchains) {
+        ReleaseSwapchainResources(sc);
+        delete sc;
+    }
+    for (auto* sp : owned_spaces) {
+        delete sp;
+    }
+
+    if (sess->compositor) {
+        HVR_LOG_INFO("OpenXR", "xrDestroySession (presentedFrames=%llu)",
+                     static_cast<unsigned long long>(sess->compositor->PresentedFrameCount()));
+        sess->compositor->Shutdown();
+    }
+    if (sess->d3d11_device) {
+        sess->d3d11_device->Release();
+        sess->d3d11_device = nullptr;
+    }
+    delete sess;
+}
+
 XrResult XRAPI_CALL hvr_xrDestroyInstance(XrInstance instance) {
     if (!instance) return XR_ERROR_HANDLE_INVALID;
     auto* inst = reinterpret_cast<OpenXrInstance*>(instance);
     HVR_LOG_INFO("OpenXR", "xrDestroyInstance (HID pkts=%llu, UDP pkts=%llu)",
                  static_cast<unsigned long long>(inst->tracker.HidPacketCount()),
                  static_cast<unsigned long long>(inst->tracker.UdpPacketCount()));
+
+    // Cascade-clean any surviving sessions (and their swapchains/spaces) and action sets
+    std::vector<OpenXrSession*> remaining_sessions;
+    {
+        std::lock_guard<std::mutex> lock(inst->mutex);
+        remaining_sessions = inst->sessions;
+    }
+    for (auto* sess : remaining_sessions) {
+        DestroySessionInternal(sess);
+    }
+    {
+        std::lock_guard<std::mutex> lock(inst->mutex);
+        while (!inst->action_sets.empty()) {
+            DestroyActionSetLocked(inst, inst->action_sets.back());
+        }
+    }
+
     inst->tracker.Stop();
     delete inst;
     Logger::Shutdown();
@@ -653,6 +755,7 @@ XrResult XRAPI_CALL hvr_xrCreateSession(XrInstance instance, const XrSessionCrea
     {
         std::lock_guard<std::mutex> lock(inst->mutex);
         inst->active_session = sess;
+        inst->sessions.push_back(sess);
         sess->state = XR_SESSION_STATE_READY;
         inst->PushSessionStateEvent(handle, XR_SESSION_STATE_IDLE);
         inst->PushSessionStateEvent(handle, XR_SESSION_STATE_READY);
@@ -670,23 +773,7 @@ XrResult XRAPI_CALL hvr_xrCreateSession(XrInstance instance, const XrSessionCrea
 
 XrResult XRAPI_CALL hvr_xrDestroySession(XrSession session) {
     if (!session) return XR_ERROR_HANDLE_INVALID;
-    auto* sess = reinterpret_cast<OpenXrSession*>(session);
-    auto* inst = sess->instance;
-    if (inst) {
-        inst->tracker.StopCamera6DoF();
-        std::lock_guard<std::mutex> lock(inst->mutex);
-        if (inst->active_session == sess) inst->active_session = nullptr;
-    }
-    if (sess->compositor) {
-        HVR_LOG_INFO("OpenXR", "xrDestroySession (presentedFrames=%llu)",
-                     static_cast<unsigned long long>(sess->compositor->PresentedFrameCount()));
-        sess->compositor->Shutdown();
-    }
-    if (sess->d3d11_device) {
-        sess->d3d11_device->Release();
-        sess->d3d11_device = nullptr;
-    }
-    delete sess;
+    DestroySessionInternal(reinterpret_cast<OpenXrSession*>(session));
     return XR_SUCCESS;
 }
 
@@ -757,11 +844,16 @@ XrResult XRAPI_CALL hvr_xrEnumerateReferenceSpaces(
 XrResult XRAPI_CALL hvr_xrCreateReferenceSpace(
     XrSession session, const XrReferenceSpaceCreateInfo* createInfo, XrSpace* space) {
     if (!session || !createInfo || !space) return XR_ERROR_VALIDATION_FAILURE;
+    auto* sess = reinterpret_cast<OpenXrSession*>(session);
     auto* sp = new OpenXrSpace();
-    sp->session = reinterpret_cast<OpenXrSession*>(session);
+    sp->session = sess;
     sp->is_action_space = false;
     sp->ref_type = createInfo->referenceSpaceType;
     sp->pose_in_space = FromXrPose(createInfo->poseInReferenceSpace);
+    if (sess->instance) {
+        std::lock_guard<std::mutex> lock(sess->instance->mutex);
+        sess->spaces.push_back(sp);
+    }
     *space = reinterpret_cast<XrSpace>(sp);
     return XR_SUCCESS;
 }
@@ -781,7 +873,13 @@ XrResult XRAPI_CALL hvr_xrGetReferenceSpaceBoundsRect(
 
 XrResult XRAPI_CALL hvr_xrDestroySpace(XrSpace space) {
     if (!space) return XR_ERROR_HANDLE_INVALID;
-    delete reinterpret_cast<OpenXrSpace*>(space);
+    auto* sp = reinterpret_cast<OpenXrSpace*>(space);
+    if (sp->session && sp->session->instance) {
+        std::lock_guard<std::mutex> lock(sp->session->instance->mutex);
+        auto& vec = sp->session->spaces;
+        vec.erase(std::remove(vec.begin(), vec.end(), sp), vec.end());
+    }
+    delete sp;
     return XR_SUCCESS;
 }
 
@@ -974,6 +1072,10 @@ XrResult XRAPI_CALL hvr_xrCreateSwapchain(
         sc->images.push_back(tex);
     }
 
+    if (sess->instance) {
+        std::lock_guard<std::mutex> lock(sess->instance->mutex);
+        sess->swapchains.push_back(sc);
+    }
     *swapchain = reinterpret_cast<XrSwapchain>(sc);
     HVR_LOG_INFO("OpenXR", "xrCreateSwapchain OK (%ux%u, array=%u, fmt=%d, images=%u)",
                  sc->width, sc->height, sc->array_size, static_cast<int>(sc->requested_format), img_count);
@@ -983,15 +1085,12 @@ XrResult XRAPI_CALL hvr_xrCreateSwapchain(
 XrResult XRAPI_CALL hvr_xrDestroySwapchain(XrSwapchain swapchain) {
     if (!swapchain) return XR_ERROR_HANDLE_INVALID;
     auto* sc = reinterpret_cast<OpenXrSwapchain*>(swapchain);
-    for (auto* t : sc->images) {
-        if (t) {
-            if (sc->session && sc->session->compositor) {
-                sc->session->compositor->InvalidateTextureCache(t);
-            }
-            t->Release();
-        }
+    if (sc->session && sc->session->instance) {
+        std::lock_guard<std::mutex> lock(sc->session->instance->mutex);
+        auto& vec = sc->session->swapchains;
+        vec.erase(std::remove(vec.begin(), vec.end(), sc), vec.end());
     }
-    sc->images.clear();
+    ReleaseSwapchainResources(sc);
     delete sc;
     return XR_SUCCESS;
 }
@@ -1193,18 +1292,29 @@ XrResult XRAPI_CALL hvr_xrEndFrame(XrSession session, const XrFrameEndInfo* endI
 XrResult XRAPI_CALL hvr_xrCreateActionSet(
     XrInstance instance, const XrActionSetCreateInfo* createInfo, XrActionSet* actionSet) {
     if (!instance || !createInfo || !actionSet) return XR_ERROR_VALIDATION_FAILURE;
+    auto* inst = reinterpret_cast<OpenXrInstance*>(instance);
     auto* as = new OpenXrActionSet();
-    as->instance = reinterpret_cast<OpenXrInstance*>(instance);
+    as->instance = inst;
     as->name = createInfo->actionSetName;
     as->localized_name = createInfo->localizedActionSetName;
     as->priority = createInfo->priority;
+    {
+        std::lock_guard<std::mutex> lock(inst->mutex);
+        inst->action_sets.push_back(as);
+    }
     *actionSet = reinterpret_cast<XrActionSet>(as);
     return XR_SUCCESS;
 }
 
 XrResult XRAPI_CALL hvr_xrDestroyActionSet(XrActionSet actionSet) {
     if (!actionSet) return XR_ERROR_HANDLE_INVALID;
-    delete reinterpret_cast<OpenXrActionSet*>(actionSet);
+    auto* as = reinterpret_cast<OpenXrActionSet*>(actionSet);
+    if (as->instance) {
+        std::lock_guard<std::mutex> lock(as->instance->mutex);
+        DestroyActionSetLocked(as->instance, as);
+    } else {
+        DestroyActionSetLocked(nullptr, as);
+    }
     return XR_SUCCESS;
 }
 
@@ -1220,7 +1330,12 @@ XrResult XRAPI_CALL hvr_xrCreateAction(
     for (uint32_t i = 0; i < createInfo->countSubactionPaths; ++i) {
         act->subaction_paths.push_back(createInfo->subactionPaths[i]);
     }
-    as->actions.push_back(act);
+    if (as->instance) {
+        std::lock_guard<std::mutex> lock(as->instance->mutex);
+        as->actions.push_back(act);
+    } else {
+        as->actions.push_back(act);
+    }
     *action = reinterpret_cast<XrAction>(act);
     return XR_SUCCESS;
 }
@@ -1228,7 +1343,18 @@ XrResult XRAPI_CALL hvr_xrCreateAction(
 XrResult XRAPI_CALL hvr_xrDestroyAction(XrAction action) {
     if (!action) return XR_ERROR_HANDLE_INVALID;
     auto* act = reinterpret_cast<OpenXrAction*>(action);
-    if (act->action_set) {
+    OpenXrInstance* inst = act->action_set ? act->action_set->instance : nullptr;
+    if (inst) {
+        std::lock_guard<std::mutex> lock(inst->mutex);
+        auto& vec = act->action_set->actions;
+        vec.erase(std::remove(vec.begin(), vec.end(), act), vec.end());
+        for (auto* sess : inst->sessions) {
+            if (!sess) continue;
+            for (auto* sp : sess->spaces) {
+                if (sp && sp->action == act) sp->action = nullptr;
+            }
+        }
+    } else if (act->action_set) {
         auto& vec = act->action_set->actions;
         vec.erase(std::remove(vec.begin(), vec.end(), act), vec.end());
     }
@@ -1297,12 +1423,17 @@ XrResult XRAPI_CALL hvr_xrGetCurrentInteractionProfile(
 XrResult XRAPI_CALL hvr_xrCreateActionSpace(
     XrSession session, const XrActionSpaceCreateInfo* createInfo, XrSpace* space) {
     if (!session || !createInfo || !space) return XR_ERROR_VALIDATION_FAILURE;
+    auto* sess = reinterpret_cast<OpenXrSession*>(session);
     auto* sp = new OpenXrSpace();
-    sp->session = reinterpret_cast<OpenXrSession*>(session);
+    sp->session = sess;
     sp->is_action_space = true;
     sp->action = reinterpret_cast<OpenXrAction*>(createInfo->action);
     sp->subaction_path = createInfo->subactionPath;
     sp->pose_in_space = FromXrPose(createInfo->poseInActionSpace);
+    if (sess->instance) {
+        std::lock_guard<std::mutex> lock(sess->instance->mutex);
+        sess->spaces.push_back(sp);
+    }
     *space = reinterpret_cast<XrSpace>(sp);
     return XR_SUCCESS;
 }
