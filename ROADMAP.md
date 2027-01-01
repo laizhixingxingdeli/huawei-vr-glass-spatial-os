@@ -7,7 +7,7 @@
 
 ## 🚧 正在做
 
-- （当前无进行中任务）
+- [ ] 消除 `VrHomeMain.unity` 构建与冒烟自测时的无意义 `fileID` 重生变更（分支 `fix/vr-home-scene-churn`，已完成修复与构建自验，待确认合并）
 
 ## 📋 下一步
 
@@ -19,7 +19,7 @@
 
 ## 🧹 技术债（分阶段处理，不赶功能时做）
 
-- [ ] `apps/vr-home/Assets/_App/Scenes/VrHomeMain.unity` 每次构建/冒烟测试都会被重新生成，产生几百行无意义的 fileID 变化 → 改为构建时生成到临时位置，或不再跟踪该场景文件
+- [x] `apps/vr-home/Assets/_App/Scenes/VrHomeMain.unity` 每次构建/冒烟测试都会被重新生成，产生几百行无意义的 fileID 变化 → 已改为构建时幂等复用已有 `VrHomeMain.unity`、冒烟自测在内存中校验一键建场逻辑（不再覆写磁盘场景文件）
 
 ## 🐞 已知问题
 

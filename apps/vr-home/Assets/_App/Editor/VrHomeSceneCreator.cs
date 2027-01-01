@@ -36,6 +36,7 @@ namespace HvrApps.VrHome.Editor
             EnsureDualInputHandlerEnabled();
 
 #if HVR_HAS_XR_MANAGEMENT && HVR_HAS_OPENXR
+            bool dirtyAssets = false;
             if (!Directory.Exists("Assets/XR"))
             {
                 Directory.CreateDirectory("Assets/XR");
@@ -55,17 +56,25 @@ namespace HvrApps.VrHome.Editor
                 }
 
                 EditorBuildSettings.AddConfigObject(XRGeneralSettings.k_SettingsKey, buildTargetSettings, true);
+                dirtyAssets = true;
             }
 
             if (!buildTargetSettings.HasSettingsForBuildTarget(BuildTargetGroup.Standalone))
             {
                 buildTargetSettings.CreateDefaultSettingsForBuildTarget(BuildTargetGroup.Standalone);
+                EditorUtility.SetDirty(buildTargetSettings);
+                dirtyAssets = true;
             }
 
             XRGeneralSettings generalSettings = buildTargetSettings.SettingsForBuildTarget(BuildTargetGroup.Standalone);
             if (generalSettings != null)
             {
-                generalSettings.InitManagerOnStart = true;
+                bool generalDirty = false;
+                if (!generalSettings.InitManagerOnStart)
+                {
+                    generalSettings.InitManagerOnStart = true;
+                    generalDirty = true;
+                }
 
                 if (generalSettings.AssignedSettings == null)
                 {
@@ -73,6 +82,8 @@ namespace HvrApps.VrHome.Editor
                     manager.name = "Standalone XRManagerSettings";
                     AssetDatabase.AddObjectToAsset(manager, buildTargetSettings);
                     generalSettings.Manager = manager;
+                    generalDirty = true;
+                    EditorUtility.SetDirty(buildTargetSettings);
                 }
 
                 string loaderType = typeof(OpenXRLoader).FullName;
@@ -83,17 +94,27 @@ namespace HvrApps.VrHome.Editor
                         loaderType,
                         BuildTargetGroup.Standalone);
                     Debug.Log($"[VR空间桌面] OpenXRLoader 自动分配结果：{assigned}");
+                    generalDirty = true;
+                    EditorUtility.SetDirty(buildTargetSettings);
                 }
 
-                EditorUtility.SetDirty(generalSettings);
-                EditorUtility.SetDirty(buildTargetSettings);
+                if (generalDirty)
+                {
+                    EditorUtility.SetDirty(generalSettings);
+                    dirtyAssets = true;
+                }
             }
 
             FeatureHelpers.RefreshFeatures(BuildTargetGroup.Standalone);
             OpenXRSettings openXrSettings = OpenXRSettings.GetSettingsForBuildTargetGroup(BuildTargetGroup.Standalone);
             if (openXrSettings != null)
             {
-                openXrSettings.renderMode = OpenXRSettings.RenderMode.SinglePassInstanced;
+                bool openXrDirty = false;
+                if (openXrSettings.renderMode != OpenXRSettings.RenderMode.SinglePassInstanced)
+                {
+                    openXrSettings.renderMode = OpenXRSettings.RenderMode.SinglePassInstanced;
+                    openXrDirty = true;
+                }
 
                 string[] profileIds =
                 {
@@ -107,32 +128,37 @@ namespace HvrApps.VrHome.Editor
                     OpenXRFeature feature = FeatureHelpers.GetFeatureWithIdForBuildTarget(
                         BuildTargetGroup.Standalone,
                         profileIds[i]);
-                    if (feature != null)
+                    if (feature != null && !feature.enabled)
                     {
                         feature.enabled = true;
                         EditorUtility.SetDirty(feature);
+                        dirtyAssets = true;
                     }
                 }
 
-                EditorUtility.SetDirty(openXrSettings);
+                if (openXrDirty)
+                {
+                    EditorUtility.SetDirty(openXrSettings);
+                    dirtyAssets = true;
+                }
                 Debug.Log("[VR空间桌面] OpenXR 已配置完成：Single Pass Instanced + 3DoF/6DoF Profile。");
             }
 
-            AssetDatabase.SaveAssets();
-            AssetDatabase.Refresh();
+            if (dirtyAssets)
+            {
+                AssetDatabase.SaveAssets();
+                AssetDatabase.Refresh();
+            }
 #else
             Debug.LogWarning("[VR空间桌面] 当前工程未安装 com.unity.xr.openxr / com.unity.xr.management，跳过 OpenXR 自动配置。");
 #endif
         }
 
-        [MenuItem("HVR Glass/VR 空间桌面/1. 一键生成 VR 空间桌面主场景 (VrHomeMain.unity)", false, 41)]
-        public static void GenerateVrHomeMainScene()
+        /// <summary>
+        /// 在内存中构建标准 VR 空间桌面场景（不写入磁盘，供一键生成落盘或冒烟自测复用，避免无意义改写 VrHomeMain.unity 的随机 fileID）。
+        /// </summary>
+        public static Scene CreateVrHomeSceneInMemory()
         {
-            if (!Application.isBatchMode && !EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo())
-            {
-                return;
-            }
-
             Scene scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
 
             // 1. 低眩光暗夜空间环境光
@@ -167,6 +193,19 @@ namespace HvrApps.VrHome.Editor
             GameObject homeGo = new GameObject("[VR_HomeDesktop]");
             homeGo.AddComponent<AppController>();
 
+            return scene;
+        }
+
+        [MenuItem("HVR Glass/VR 空间桌面/1. 一键生成 VR 空间桌面主场景 (VrHomeMain.unity)", false, 41)]
+        public static void GenerateVrHomeMainScene()
+        {
+            if (!Application.isBatchMode && !EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo())
+            {
+                return;
+            }
+
+            Scene scene = CreateVrHomeSceneInMemory();
+
             // 5. 保存场景并设为首场景
             string dir = Path.GetDirectoryName(HomeScenePath);
             if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
@@ -179,6 +218,21 @@ namespace HvrApps.VrHome.Editor
             AssetDatabase.Refresh();
 
             Debug.Log($"[VR空间桌面] 主场景已生成并设为首场景：{HomeScenePath}");
+        }
+
+        /// <summary>
+        /// 幂等确保主场景存在并已注册为首场景：若磁盘已存在 VrHomeMain.unity 则直接复用，避免每次构建重写随机 fileID 并破坏增量构建缓存。
+        /// </summary>
+        public static void EnsureVrHomeMainScene()
+        {
+            if (!File.Exists(HomeScenePath))
+            {
+                GenerateVrHomeMainScene();
+            }
+            else
+            {
+                RegisterSceneAsPrimaryInBuildSettings(HomeScenePath);
+            }
         }
 
         /// <summary>
@@ -222,7 +276,7 @@ namespace HvrApps.VrHome.Editor
                 "Unlit/Texture"
             });
             ConfigureOpenXrForHuaweiVrGlass();
-            GenerateVrHomeMainScene();
+            EnsureVrHomeMainScene();
 
             AssetDatabase.SaveAssets();
             AssetDatabase.Refresh();
@@ -383,7 +437,16 @@ namespace HvrApps.VrHome.Editor
 
         private static void RegisterSceneAsPrimaryInBuildSettings(string sceneAssetPath)
         {
-            List<EditorBuildSettingsScene> scenes = EditorBuildSettings.scenes
+            EditorBuildSettingsScene[] current = EditorBuildSettings.scenes;
+            if (current != null &&
+                current.Length > 0 &&
+                current[0].enabled &&
+                string.Equals(current[0].path, sceneAssetPath, System.StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            List<EditorBuildSettingsScene> scenes = (current ?? System.Array.Empty<EditorBuildSettingsScene>())
                 .Where(s => s.path != sceneAssetPath)
                 .ToList();
             scenes.Insert(0, new EditorBuildSettingsScene(sceneAssetPath, true));

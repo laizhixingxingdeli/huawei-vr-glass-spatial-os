@@ -8,7 +8,9 @@ using HvrApps.VrHome.Launcher;
 using HvrApps.VrHome.UI;
 using HvrGlass.Input;
 using UnityEditor;
+using UnityEditor.SceneManagement;
 using UnityEngine;
+using UnityEngine.SceneManagement;
 
 namespace HvrApps.VrHome.Editor
 {
@@ -34,6 +36,11 @@ namespace HvrApps.VrHome.Editor
 
         private static void RunAllTestsCore(bool exitEditorWhenDone)
         {
+            if (!exitEditorWhenDone && !EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo())
+            {
+                return;
+            }
+
             _passed = 0;
             _failed = 0;
 
@@ -62,6 +69,15 @@ namespace HvrApps.VrHome.Editor
                     }
                 }
                 catch { }
+
+                if (!exitEditorWhenDone && File.Exists(VrHomeSceneCreator.HomeScenePath))
+                {
+                    try
+                    {
+                        EditorSceneManager.OpenScene(VrHomeSceneCreator.HomeScenePath, OpenSceneMode.Single);
+                    }
+                    catch { }
+                }
             }
 
             Debug.Log($"[VrHomeSelfTest] Summary: {_passed} passed, {_failed} failed");
@@ -74,12 +90,22 @@ namespace HvrApps.VrHome.Editor
         private static void TestSceneGeneration()
         {
             VrHomeSceneCreator.ConfigureOpenXrForHuaweiVrGlass();
-            VrHomeSceneCreator.GenerateVrHomeMainScene();
+            VrHomeSceneCreator.EnsureVrHomeMainScene();
 
-            AssertTrue(File.Exists(VrHomeSceneCreator.HomeScenePath), "VrHomeMain.unity generated");
-            AssertTrue(GameObject.Find("[HVR_Bootstrap]") != null, "Scene contains [HVR_Bootstrap]");
-            AssertTrue(GameObject.Find("[HVR_PlayerRig]") != null, "Scene contains [HVR_PlayerRig]");
-            AssertTrue(GameObject.Find("[VR_HomeDesktop]") != null, "Scene contains [VR_HomeDesktop]");
+            AssertTrue(File.Exists(VrHomeSceneCreator.HomeScenePath), "VrHomeMain.unity exists on disk");
+
+            Scene trackedScene = EditorSceneManager.OpenScene(VrHomeSceneCreator.HomeScenePath, OpenSceneMode.Single);
+            AssertTrue(trackedScene.IsValid() &&
+                       GameObject.Find("[HVR_Bootstrap]") != null &&
+                       GameObject.Find("[HVR_PlayerRig]") != null &&
+                       GameObject.Find("[VR_HomeDesktop]") != null,
+                "Tracked VrHomeMain.unity loads with required spatial root nodes");
+
+            // 在内存临时场景验证一键建场逻辑无回归（不落盘覆写 VrHomeMain.unity，避免产生随机 fileID 噪音）
+            VrHomeSceneCreator.CreateVrHomeSceneInMemory();
+            AssertTrue(GameObject.Find("[HVR_Bootstrap]") != null, "In-memory generated scene contains [HVR_Bootstrap]");
+            AssertTrue(GameObject.Find("[HVR_PlayerRig]") != null, "In-memory generated scene contains [HVR_PlayerRig]");
+            AssertTrue(GameObject.Find("[VR_HomeDesktop]") != null, "In-memory generated scene contains [VR_HomeDesktop]");
         }
 
         private static void TestRuntimeComponentsAndNativeDlls()
