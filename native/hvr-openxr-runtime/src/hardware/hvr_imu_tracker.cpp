@@ -58,20 +58,6 @@ float FiniteOrZero(float v) {
     return std::isfinite(v) ? v : 0.0f;
 }
 
-std::wstring PathToWideSmart(const std::string& s) {
-    if (s.empty()) return {};
-    int need = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s.c_str(), -1, nullptr, 0);
-    UINT cp = CP_UTF8;
-    if (need <= 0) {
-        cp = CP_ACP;
-        need = MultiByteToWideChar(CP_ACP, 0, s.c_str(), -1, nullptr, 0);
-    }
-    if (need <= 1) return {};
-    std::wstring w(static_cast<size_t>(need - 1), L'\0');
-    MultiByteToWideChar(cp, 0, s.c_str(), -1, w.data(), need);
-    return w;
-}
-
 // 1-Euro smoothing factor alpha(dt, cutoff_hz)
 inline float OneEuroAlpha(float dt, float cutoff_hz) {
     constexpr float kTwoPi = 6.28318530718f;
@@ -992,7 +978,7 @@ void HvrHeadsetTracker::WriteTelemetrySnapshot(
     if (len <= 0 || len >= static_cast<int>(sizeof(json_buf))) return;
 
     // Replace any locale comma decimal separators inside numeric fields just in case host changed C LC_NUMERIC
-    std::wstring wdst = PathToWideSmart(telemetry_path_);
+    std::wstring wdst = Utf8ToWideSmart(telemetry_path_);
     if (wdst.empty()) return;
     std::wstring wtmp = wdst + L".tmp";
     FILE* fp = _wfsopen(wtmp.c_str(), L"wb", _SH_DENYNO);
@@ -1044,7 +1030,7 @@ void HvrHeadsetTracker::MaybeExportPassthroughAiSnapshot(uint64_t presented_fram
         ? (dir.substr(0, slash + 1) + "hvr_passthrough_latest.pgm")
         : "hvr_passthrough_latest.pgm";
 
-    std::wstring wdst = PathToWideSmart(pgm_path);
+    std::wstring wdst = Utf8ToWideSmart(pgm_path);
     if (wdst.empty()) return;
     std::wstring wtmp = wdst + L".tmp";
     FILE* fp = _wfsopen(wtmp.c_str(), L"wb", _SH_DENYNO);

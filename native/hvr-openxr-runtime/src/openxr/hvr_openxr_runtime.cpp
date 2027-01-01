@@ -110,12 +110,16 @@ void ReleaseSwapchainResources(OpenXrSwapchain* sc) {
 void DestroyActionSetLocked(OpenXrInstance* inst, OpenXrActionSet* as) {
     if (!as) return;
     if (inst) {
+        auto owns_action_ptr = [as](const OpenXrAction* candidate) {
+            return candidate &&
+                   std::find(as->actions.begin(), as->actions.end(), candidate) != as->actions.end();
+        };
         for (auto* sess : inst->sessions) {
             if (!sess) continue;
             auto& att = sess->attached_action_sets;
             att.erase(std::remove(att.begin(), att.end(), as), att.end());
             for (auto* sp : sess->spaces) {
-                if (sp && sp->action && sp->action->action_set == as) {
+                if (sp && owns_action_ptr(sp->action)) {
                     sp->action = nullptr;
                 }
             }
@@ -123,9 +127,8 @@ void DestroyActionSetLocked(OpenXrInstance* inst, OpenXrActionSet* as) {
         for (auto& kv : inst->suggested_bindings) {
             auto& vec = kv.second;
             vec.erase(
-                std::remove_if(vec.begin(), vec.end(), [as](const ActionBindingEntry& e) {
-                    auto* a = reinterpret_cast<OpenXrAction*>(e.action);
-                    return a && a->action_set == as;
+                std::remove_if(vec.begin(), vec.end(), [&owns_action_ptr](const ActionBindingEntry& e) {
+                    return owns_action_ptr(reinterpret_cast<const OpenXrAction*>(e.action));
                 }),
                 vec.end());
         }

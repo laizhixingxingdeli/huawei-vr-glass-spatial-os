@@ -223,6 +223,14 @@ XrResult XRAPI_CALL hvr_xrDestroyAction(XrAction action) {
                 if (sp && sp->action == act) sp->action = nullptr;
             }
         }
+        for (auto& kv : inst->suggested_bindings) {
+            auto& bvec = kv.second;
+            bvec.erase(
+                std::remove_if(bvec.begin(), bvec.end(), [action](const ActionBindingEntry& e) {
+                    return e.action == action;
+                }),
+                bvec.end());
+        }
     } else if (act->action_set) {
         auto& vec = act->action_set->actions;
         vec.erase(std::remove(vec.begin(), vec.end(), act), vec.end());
