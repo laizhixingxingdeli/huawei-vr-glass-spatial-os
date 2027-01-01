@@ -108,7 +108,9 @@ class TapDetectorConfig:
     # Minimum actual finger dip below its recent raised baseline (hand-scale units; ~0.045 ~ 7mm)
     min_drop_delta: float = 0.045
     # Relative weight of finger-vs-knuckle dip (vs absolute fingertip image Y motion)
-    palm_relative_weight: float = 0.72
+    palm_relative_weight: float = 0.78
+    # Weight for MediaPipe 3D world-Z depth push (away from overhead camera -> toward desk)
+    overhead_z_weight: float = 12.0
     # Veto triggers when finger is sliding horizontally faster than moving down
     max_sideways_ratio: float = 1.45
     # Upward lift speed or upward travel to release a pressed key
@@ -231,8 +233,12 @@ class BareHandTapDetector:
                 _, mcp_y, _ = lm[mcp_idx]
                 px = tr.fx.filter(raw_x, timestamp)
                 py = tr.fy.filter(raw_y, timestamp)
-                # Normalized vertical drop of fingertip below its own MCP knuckle (immune to hand translation!)
+                # Normalized 2D finger drop below knuckle + 3D depth push away from overhead camera
                 raw_rel_drop = (raw_y - mcp_y) / scale_px
+                if hand.world_landmarks and len(hand.world_landmarks) >= 21:
+                    w_tip_z = hand.world_landmarks[tip_idx][2]
+                    w_mcp_z = hand.world_landmarks[mcp_idx][2]
+                    raw_rel_drop += (w_tip_z - w_mcp_z) * self.config.overhead_z_weight
                 rel_drop = tr.f_rel.filter(raw_rel_drop, timestamp)
 
                 u, v = self.calibration.img_to_kb(px, py)
