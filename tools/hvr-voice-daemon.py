@@ -1435,8 +1435,8 @@ class CloudAiAssistant:
                     )
                     early_tts_holder["wav"] = wb
                     early_tts_holder["backend"] = bk
-                except Exception:
-                    pass
+                except Exception as tts_err:
+                    sys.stderr.write(f"[HVR-AI] Early TTS synthesis failed: {tts_err}\n")
 
             th = threading.Thread(target=_tts_worker, daemon=True)
             early_tts_holder["thread"] = th
@@ -1955,8 +1955,8 @@ class SpeakerLoopbackMonitor:
                 if default_lb and int(default_lb.get("maxInputChannels", 0)) > 0:
                     default_idx = int(default_lb["index"])
                     targets[default_idx] = default_lb
-            except Exception:
-                pass
+            except Exception as lb_err:
+                sys.stderr.write(f"[HVR-AEC] Default WASAPI loopback query warning: {lb_err}\n")
 
             for dev in pa.get_loopback_device_info_generator():
                 name = str(dev.get("name", ""))

@@ -449,8 +449,8 @@ def ensure_kws_keywords_file(kws_dir: Path) -> Path:
     try:
         if not kw_path.exists() or kw_path.read_text(encoding="utf-8") != desired:
             kw_path.write_text(desired, encoding="utf-8")
-    except Exception:
-        pass
+    except Exception as kw_err:
+        sys.stderr.write(f"[HVR-FD] Failed to refresh KWS keywords ({kw_path}): {kw_err}\n")
     return kw_path
 
 
@@ -1773,8 +1773,9 @@ class FullDuplexWsServer:
                         await sess.handle_audio_chunk(msg)
                     elif isinstance(msg, str):
                         await sess.handle_text_message(msg)
-            except Exception:
-                pass
+            except Exception as ws_err:
+                if "ConnectionClosed" not in type(ws_err).__name__:
+                    sys.stderr.write(f"[HVR-WS] Full-duplex session stream error: {ws_err}\n")
             finally:
                 sess._abort_active_speech_and_query()
                 sess._stop_live_subtitles()
