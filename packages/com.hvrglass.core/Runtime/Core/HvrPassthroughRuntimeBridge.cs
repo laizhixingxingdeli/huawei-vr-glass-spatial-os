@@ -37,6 +37,7 @@ namespace HvrGlass.Core
         public float Sharpness;
         public float Brightness;
         public bool StereoVio6DofEnabled;
+        public bool ControllerHapticsEnabled;
         public float MountPitchDeg;
         public float MountRollDeg;
 
@@ -57,6 +58,7 @@ namespace HvrGlass.Core
             Sharpness = 0.45f,
             Brightness = 1.10f,
             StereoVio6DofEnabled = true,
+            ControllerHapticsEnabled = false,
             MountPitchDeg = 11.0f,
             MountRollDeg = 0.0f
         };
@@ -151,6 +153,9 @@ namespace HvrGlass.Core
 
         private static readonly Regex EnableVio6DofRegex =
             new Regex("\"enable_stereo_vio_6dof\"\\s*:\\s*(true|false|1|0)", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+        private static readonly Regex EnableCtrlHapticsRegex =
+            new Regex("\"enable_controller_haptics\"\\s*:\\s*(true|false|1|0)", RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
         private static readonly Regex MountPitchRegex =
             new Regex("\"mount_pitch_offset_deg\"\\s*:\\s*(-?\\d+(?:\\.\\d+)?)", RegexOptions.Compiled);
@@ -547,6 +552,12 @@ namespace HvrGlass.Core
                 UpsertJsonField(json, EnableVio6DofRegex, "enable_stereo_vio_6dof", enabled ? "true" : "false"));
         }
 
+        public static bool SetControllerHapticsEnabled(bool enabled)
+        {
+            return UpdateHidAtomic(json =>
+                UpsertJsonField(json, EnableCtrlHapticsRegex, "enable_controller_haptics", enabled ? "true" : "false"));
+        }
+
         public static bool SetMountOffsets(float? pitchDeg, float? rollDeg)
         {
             return UpdateHidAtomic(json =>
@@ -716,6 +727,7 @@ namespace HvrGlass.Core
             if (HvrRuntimeConfigStore.TryReadEffectiveJson(ResolveHidTemplatePath(), ResolveHidConfigPath(), out string hidJson) && !string.IsNullOrWhiteSpace(hidJson))
             {
                 if (TryMatchBool(hidJson, EnableVio6DofRegex, out bool vio)) snap.StereoVio6DofEnabled = vio;
+                if (TryMatchBool(hidJson, EnableCtrlHapticsRegex, out bool hap)) snap.ControllerHapticsEnabled = hap;
                 if (TryMatchFloat(hidJson, MountPitchRegex, out float mp)) snap.MountPitchDeg = Mathf.Clamp(mp, -25f, 25f);
                 if (TryMatchFloat(hidJson, MountRollRegex, out float mr)) snap.MountRollDeg = Mathf.Clamp(mr, -15f, 15f);
             }

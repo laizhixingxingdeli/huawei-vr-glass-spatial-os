@@ -293,6 +293,7 @@ namespace HvrApps.VrPlayer
                 LensCenterX = opt.LensCenterX,
                 LensCenterY = opt.LensCenterY,
                 StereoVio6DofEnabled = opt.StereoVio6DofEnabled,
+                ControllerHapticsEnabled = opt.ControllerHapticsEnabled,
                 MountPitchDeg = opt.MountPitchDeg,
                 MountRollDeg = opt.MountRollDeg,
                 TelemetrySummary = telSummary
@@ -492,6 +493,12 @@ namespace HvrApps.VrPlayer
         public void SetStereoVio6Dof(bool enabled)
         {
             HvrPassthroughRuntimeBridge.SetStereoVioEnabled(enabled);
+            _controlBar?.RefreshAllControls();
+        }
+
+        public void SetControllerHapticsEnabled(bool enabled)
+        {
+            HvrPassthroughRuntimeBridge.SetControllerHapticsEnabled(enabled);
             _controlBar?.RefreshAllControls();
         }
 
