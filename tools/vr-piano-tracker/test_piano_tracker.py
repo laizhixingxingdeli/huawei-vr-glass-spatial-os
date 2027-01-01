@@ -19,12 +19,15 @@ def _make_hand(
     handedness: str = "Right",
     wrist_xy: Tuple[float, float] = (500.0, 620.0),
     mcp_xy: Tuple[float, float] = (500.0, 500.0),
+    index_mcp_xy: Tuple[float, float] | None = None,
     other_tips_xy: Tuple[float, float] = (50.0, 50.0),
 ) -> HandObservation:
     """Build a valid 21-landmark synthetic hand with wrist->MCP scale = 120px."""
     pts: List[Tuple[float, float, float]] = [(other_tips_xy[0], other_tips_xy[1], 0.0) for _ in range(21)]
     pts[0] = (wrist_xy[0], wrist_xy[1], 0.0)
     pts[9] = (mcp_xy[0], mcp_xy[1], 0.0)
+    imcp = index_mcp_xy or (index_tip_xy[0], mcp_xy[1])
+    pts[5] = (imcp[0], imcp[1], 0.0)  # Index MCP knuckle
     pts[8] = (index_tip_xy[0], index_tip_xy[1], -0.05)  # Index fingertip
     return HandObservation(handedness=handedness, landmarks_px=pts)
 
@@ -128,6 +131,24 @@ def test_tap_detector_hand_disappearance_auto_releases() -> None:
     events = detector.update([], 0.50)
     assert any(e.event_type == "note_off" and e.midi_note == 60 for e in events)
     assert 60 not in detector.active_notes
+
+
+def test_tap_detector_sideways_hand_slide_does_not_false_trigger() -> None:
+    layout = PianoLayout(start_midi=60, num_octaves=2)
+    calib = DeskCalibration([(100.0, 300.0), (1100.0, 300.0), (1100.0, 600.0), (100.0, 600.0)])
+    detector = BareHandTapDetector(layout, calib, TapDetectorConfig())
+
+    # Slide entire hand horizontally (with slight downward drift) across several keys
+    all_events = []
+    for i in range(15):
+        t = i / 60.0
+        x = 200.0 + i * 35.0
+        y = 480.0 + i * 4.0
+        # Knuckle moves with the fingertip -> palm-relative drop stays constant
+        hand = _make_hand((x, y), wrist_xy=(x, y + 120.0), mcp_xy=(x, y - 40.0), index_mcp_xy=(x, y - 40.0))
+        all_events.extend(detector.update([hand], t))
+
+    assert not any(e.event_type == "note_on" for e in all_events)
 
 
 def test_piano_synth_offline_polyphony_and_release() -> None:

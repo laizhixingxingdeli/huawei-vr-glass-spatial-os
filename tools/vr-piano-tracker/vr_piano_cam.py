@@ -246,10 +246,15 @@ def draw_hands(frame: np.ndarray, hands, detector: BareHandTapDetector) -> None:
     for st in detector.debug_states:
         p = (int(round(st.px)), int(round(st.py)))
         if st.pressed_midi is not None:
-            cv2.circle(frame, p, 10, (0, 255, 255), -1, cv2.LINE_AA)
-            cv2.circle(frame, p, 14, (0, 180, 255), 2, cv2.LINE_AA)
+            cv2.circle(frame, p, 11, (0, 255, 255), -1, cv2.LINE_AA)
+            cv2.circle(frame, p, 16, (0, 180, 255), 2, cv2.LINE_AA)
         elif st.in_keyboard:
             cv2.circle(frame, p, 7, (255, 200, 80), -1, cv2.LINE_AA)
+            # Live strike-energy ring so user sees how close each tap is to triggering
+            bar_h = int(min(1.2, st.strike_score) * 26)
+            if bar_h > 3:
+                bar_col = (0, 255, 160) if st.strike_score >= 1.0 else (80, 220, 255)
+                cv2.line(frame, (p[0] + 12, p[1] + 10), (p[0] + 12, p[1] + 10 - bar_h), bar_col, 3, cv2.LINE_AA)
         else:
             cv2.circle(frame, p, 5, (140, 140, 160), -1, cv2.LINE_AA)
 
@@ -483,9 +488,9 @@ def main() -> int:
                 rotate_deg = (rotate_deg + 180) % 360
                 calibration.rotate_deg = rotate_deg
             elif key == ord("["):
-                tap_cfg.strike_vel_threshold = max(0.45, round(tap_cfg.strike_vel_threshold - 0.1, 2))
+                tap_cfg.strike_vel_threshold = max(0.30, round(tap_cfg.strike_vel_threshold - 0.08, 2))
             elif key == ord("]"):
-                tap_cfg.strike_vel_threshold = min(3.0, round(tap_cfg.strike_vel_threshold + 0.1, 2))
+                tap_cfg.strike_vel_threshold = min(2.50, round(tap_cfg.strike_vel_threshold + 0.08, 2))
             elif key in (ord("1"), ord("2"), ord("3")):
                 octaves = int(chr(key))
                 start_midi = 48 if octaves == 3 else 60

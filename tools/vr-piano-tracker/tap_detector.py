@@ -1,4 +1,4 @@
-"""10-finger bare-hand desk tap detector for angled overhead monocular camera."""
+"""V2 10-finger bare-hand desk tap detector (palm-relative drop + sideways veto + leading-edge trigger)."""
 
 from __future__ import annotations
 
@@ -43,14 +43,14 @@ class FingerDebugState:
     v: float
     hover_midi: Optional[int]
     pressed_midi: Optional[int]
-    down_vel_norm: float
+    strike_score: float  # >= 1.0 means threshold crossed
     in_keyboard: bool
 
 
 class _OneEuro1D:
     """Low-latency adaptive smoothing filter (fast when moving, steady when still)."""
 
-    def __init__(self, min_cutoff: float = 1.8, beta: float = 0.08, d_cutoff: float = 1.0) -> None:
+    def __init__(self, min_cutoff: float = 3.5, beta: float = 0.18, d_cutoff: float = 1.5) -> None:
         self.min_cutoff = min_cutoff
         self.beta = beta
         self.d_cutoff = d_cutoff
@@ -85,14 +85,17 @@ class _OneEuro1D:
 @dataclass
 class _FingerTracker:
     finger_id: str
-    fx: _OneEuro1D = field(default_factory=lambda: _OneEuro1D(min_cutoff=2.2, beta=0.10))
-    fy: _OneEuro1D = field(default_factory=lambda: _OneEuro1D(min_cutoff=2.2, beta=0.10))
+    fx: _OneEuro1D = field(default_factory=lambda: _OneEuro1D(min_cutoff=3.5, beta=0.18))
+    fy: _OneEuro1D = field(default_factory=lambda: _OneEuro1D(min_cutoff=3.5, beta=0.18))
+    f_rel: _OneEuro1D = field(default_factory=lambda: _OneEuro1D(min_cutoff=4.0, beta=0.22))
+    prev_px: Optional[float] = None
     prev_py: Optional[float] = None
+    prev_rel_drop: Optional[float] = None
     prev_t: Optional[float] = None
-    prev_down_vel: float = 0.0
-    peak_down_vel: float = 0.0
-    peak_down_time: float = -1.0
+    # Tracks the recent highest (most raised / smallest drop) rest posture for this finger
+    rest_rel_drop: Optional[float] = None
     pressed_midi: Optional[int] = None
+    press_rel_drop: float = 0.0
     press_time: float = -1.0
     last_trigger_time: float = -1.0
     last_seen_time: float = -1.0
@@ -100,24 +103,27 @@ class _FingerTracker:
 
 @dataclass
 class TapDetectorConfig:
-    # Peak downward strike speed (in hand-scale units per second) needed to arm a desk impact
-    strike_vel_threshold: float = 1.15
-    # Deceleration / stop speed below which the armed downward motion counts as desk contact
-    impact_stop_ratio: float = 0.52
-    # Maximum window (seconds) after peak downward speed to confirm desk impact
-    impact_window_sec: float = 0.11
-    # Upward lift speed (negative down_vel) to release a pressed key
-    lift_vel_threshold: float = 0.65
+    # Combined downward strike speed threshold (hand-scale units / sec). Lower = more sensitive.
+    strike_vel_threshold: float = 0.85
+    # Minimum actual finger dip below its recent raised baseline (hand-scale units; ~0.045 ~ 7mm)
+    min_drop_delta: float = 0.045
+    # Relative weight of finger-vs-knuckle dip (vs absolute fingertip image Y motion)
+    palm_relative_weight: float = 0.72
+    # Veto triggers when finger is sliding horizontally faster than moving down
+    max_sideways_ratio: float = 1.45
+    # Upward lift speed or upward travel to release a pressed key
+    lift_vel_threshold: float = 0.45
+    lift_drop_hysteresis: float = 0.030
     # Minimum time between two strikes on the same finger (prevents desk bounce double-triggers)
-    debounce_sec: float = 0.085
+    debounce_sec: float = 0.095
     # Auto-release if finger stays still on key longer than this (seconds)
-    max_hold_sec: float = 2.5
+    max_hold_sec: float = 2.2
     # Auto-release if finger disappears from camera for longer than this
-    lost_timeout_sec: float = 0.18
+    lost_timeout_sec: float = 0.16
 
 
 class BareHandTapDetector:
-    """Converts 60fps hand landmarks into piano hover + note_on / note_off events."""
+    """Converts 60fps hand landmarks into low-latency piano hover + note_on / note_off events."""
 
     def __init__(
         self,
@@ -144,12 +150,18 @@ class BareHandTapDetector:
         return events
 
     def _hand_scale_px(self, lm: Sequence[Tuple[float, float, float]]) -> float:
-        # Distance from wrist (0) to middle MCP (9) gives stable camera-distance scale
         wx, wy, _ = lm[0]
         mx, my, _ = lm[9]
-        return max(25.0, math.hypot(mx - wx, my - wy))
+        return max(28.0, math.hypot(mx - wx, my - wy))
 
-    def _release_finger(self, tr: _FingerTracker, timestamp: float, u: float, v: float, events: List[NoteEvent]) -> None:
+    def _release_finger(
+        self,
+        tr: _FingerTracker,
+        timestamp: float,
+        u: float,
+        v: float,
+        events: List[NoteEvent],
+    ) -> None:
         if tr.pressed_midi is None:
             return
         midi = tr.pressed_midi
@@ -165,7 +177,8 @@ class BareHandTapDetector:
         self,
         tr: _FingerTracker,
         key: PianoKey,
-        peak_vel: float,
+        strike_vel: float,
+        rel_drop: float,
         timestamp: float,
         u: float,
         v: float,
@@ -173,17 +186,18 @@ class BareHandTapDetector:
     ) -> None:
         tr.pressed_midi = key.midi_note
         tr.press_time = timestamp
+        tr.press_rel_drop = rel_drop
         tr.last_trigger_time = timestamp
-        tr.peak_down_vel = 0.0
-        tr.peak_down_time = -1.0
+        # Reset baseline to current pressed level so holding still doesn't re-trigger
+        tr.rest_rel_drop = rel_drop
 
-        # Map strike velocity into expressive MIDI velocity [48..127]
-        vel_norm = (peak_vel - self.config.strike_vel_threshold) / max(0.5, self.config.strike_vel_threshold * 2.5)
-        midi_vel = int(round(58 + max(0.0, min(1.0, vel_norm)) * 69))
+        vel_norm = (strike_vel - self.config.strike_vel_threshold) / max(
+            0.4, self.config.strike_vel_threshold * 2.2
+        )
+        midi_vel = int(round(62 + max(0.0, min(1.0, vel_norm)) * 65))
 
         prev_count = self.active_notes.get(key.midi_note, 0)
         self.active_notes[key.midi_note] = prev_count + 1
-        # Always emit note_on on fresh strike so repeated taps re-trigger cleanly
         events.append(NoteEvent("note_on", key.midi_note, midi_vel, tr.finger_id, u, v, timestamp))
 
     def update(self, hands: Sequence[HandObservation], timestamp: float) -> List[NoteEvent]:
@@ -192,15 +206,18 @@ class BareHandTapDetector:
         self.debug_states.clear()
         seen_ids: set[str] = set()
 
+        w_rel = self.config.palm_relative_weight
+        w_abs = 1.0 - w_rel
+
         for hand_idx, hand in enumerate(hands):
             if len(hand.landmarks_px) < 21:
                 continue
-            scale_px = self._hand_scale_px(hand.landmarks_px)
+            lm = hand.landmarks_px
+            scale_px = self._hand_scale_px(lm)
             side = hand.handedness if hand.handedness in ("Left", "Right") else f"H{hand_idx}"
 
-            for f_i, tip_idx in enumerate(FINGERTIP_INDICES):
+            for f_i, (tip_idx, mcp_idx) in enumerate(zip(FINGERTIP_INDICES, FINGER_MCP_INDICES)):
                 fid = f"{side}_{FINGER_NAMES[f_i]}"
-                # Handle duplicate handedness label if two hands have same label momentarily
                 if fid in seen_ids:
                     fid = f"{side}{hand_idx}_{FINGER_NAMES[f_i]}"
                 seen_ids.add(fid)
@@ -210,56 +227,75 @@ class BareHandTapDetector:
                     tr = _FingerTracker(finger_id=fid)
                     self._fingers[fid] = tr
 
-                raw_x, raw_y, _ = hand.landmarks_px[tip_idx]
+                raw_x, raw_y, _ = lm[tip_idx]
+                _, mcp_y, _ = lm[mcp_idx]
                 px = tr.fx.filter(raw_x, timestamp)
                 py = tr.fy.filter(raw_y, timestamp)
+                # Normalized vertical drop of fingertip below its own MCP knuckle (immune to hand translation!)
+                raw_rel_drop = (raw_y - mcp_y) / scale_px
+                rel_drop = tr.f_rel.filter(raw_rel_drop, timestamp)
+
                 u, v = self.calibration.img_to_kb(px, py)
                 key = self.layout.hit_test(u, v)
                 in_kb = key is not None
 
-                down_vel_norm = 0.0
-                if tr.prev_py is not None and tr.prev_t is not None:
+                v_abs_down = 0.0
+                v_rel_down = 0.0
+                v_horiz = 0.0
+                dt = 0.0
+                if tr.prev_py is not None and tr.prev_px is not None and tr.prev_rel_drop is not None and tr.prev_t is not None:
                     dt = timestamp - tr.prev_t
                     if 0.002 <= dt <= 0.25:
-                        # Positive down_vel means fingertip is moving downward in image (toward desk)
-                        down_vel_norm = ((py - tr.prev_py) / scale_px) / dt
+                        v_abs_down = ((py - tr.prev_py) / scale_px) / dt
+                        v_rel_down = (rel_drop - tr.prev_rel_drop) / dt
+                        v_horiz = abs((px - tr.prev_px) / scale_px) / dt
 
+                # Blended downward velocity: heavily favors independent finger dip over whole-hand movement
+                strike_vel = w_rel * v_rel_down + w_abs * v_abs_down
+
+                # Maintain adaptive raised baseline (tracks upward finger lifts instantly, relaxes slowly downward)
+                if tr.rest_rel_drop is None:
+                    tr.rest_rel_drop = rel_drop
+                elif rel_drop < tr.rest_rel_drop:
+                    tr.rest_rel_drop = rel_drop
+                elif dt > 0.0:
+                    # Slowly drift baseline toward current rest posture (~0.45s time constant)
+                    alpha = min(1.0, dt / 0.45)
+                    tr.rest_rel_drop += alpha * (rel_drop - tr.rest_rel_drop)
+
+                drop_delta = rel_drop - tr.rest_rel_drop
+
+                tr.prev_px = px
                 tr.prev_py = py
+                tr.prev_rel_drop = rel_drop
                 tr.prev_t = timestamp
                 tr.last_seen_time = timestamp
 
                 if key is not None:
                     self.hovered_notes.add(key.midi_note)
 
-                # Track peak downward velocity for strike-impact detection
-                if down_vel_norm >= self.config.strike_vel_threshold:
-                    if down_vel_norm >= tr.peak_down_vel or (timestamp - tr.peak_down_time) > self.config.impact_window_sec:
-                        tr.peak_down_vel = down_vel_norm
-                        tr.peak_down_time = timestamp
-
                 # 1. Release logic if currently pressed
                 if tr.pressed_midi is not None:
-                    lifted = down_vel_norm < -self.config.lift_vel_threshold
+                    lifted_vel = strike_vel < -self.config.lift_vel_threshold
+                    lifted_pos = (tr.press_rel_drop - rel_drop) >= self.config.lift_drop_hysteresis
                     left_kb = key is None
-                    moved_far = (key is not None) and (key.midi_note != tr.pressed_midi)
+                    changed_key = (key is not None) and (key.midi_note != tr.pressed_midi)
                     timed_out = (timestamp - tr.press_time) > self.config.max_hold_sec
-                    if lifted or left_kb or moved_far or timed_out:
+                    if lifted_vel or lifted_pos or left_kb or changed_key or timed_out:
                         self._release_finger(tr, timestamp, u, v, events)
 
-                # 2. Strike-impact trigger logic (armed by downward velocity, fires on desk deceleration)
-                if tr.pressed_midi is None and key is not None:
-                    armed = (
-                        tr.peak_down_vel >= self.config.strike_vel_threshold
-                        and tr.peak_down_time >= 0.0
-                        and (timestamp - tr.peak_down_time) <= self.config.impact_window_sec
-                    )
-                    decelerated = down_vel_norm <= (tr.peak_down_vel * self.config.impact_stop_ratio)
+                # 2. Leading-edge strike trigger (zero deceleration wait!)
+                sideways_veto = strike_vel > 0.0 and v_horiz > (strike_vel * self.config.max_sideways_ratio + 0.35)
+                if tr.pressed_midi is None and key is not None and not sideways_veto:
+                    fast_enough = strike_vel >= self.config.strike_vel_threshold
+                    dipped_enough = drop_delta >= self.config.min_drop_delta
                     debounced = (timestamp - tr.last_trigger_time) >= self.config.debounce_sec
+                    if fast_enough and dipped_enough and debounced:
+                        self._press_finger(tr, key, strike_vel, rel_drop, timestamp, u, v, events)
 
-                    if armed and decelerated and debounced:
-                        self._press_finger(tr, key, tr.peak_down_vel, timestamp, u, v, events)
-
-                tr.prev_down_vel = down_vel_norm
+                score = max(0.0, strike_vel / max(0.1, self.config.strike_vel_threshold))
+                if sideways_veto:
+                    score = 0.0
                 self.debug_states.append(
                     FingerDebugState(
                         finger_id=fid,
@@ -269,7 +305,7 @@ class BareHandTapDetector:
                         v=v,
                         hover_midi=key.midi_note if key else None,
                         pressed_midi=tr.pressed_midi,
-                        down_vel_norm=down_vel_norm,
+                        strike_score=score,
                         in_keyboard=in_kb,
                     )
                 )
