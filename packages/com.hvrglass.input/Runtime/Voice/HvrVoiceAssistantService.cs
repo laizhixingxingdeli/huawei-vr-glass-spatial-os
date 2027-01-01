@@ -654,8 +654,9 @@ namespace HvrGlass.Input
                         }
                     });
                 }
-                catch
+                catch (Exception ex)
                 {
+                    HvrRuntimeConfigStore.LogWarningRateLimited("tts_quick", $"[HvrVoiceAssistant] 快速语音播报失败：{ex.Message}");
                 }
             });
         }
@@ -746,7 +747,10 @@ namespace HvrGlass.Input
                     using (Stream s = req.GetRequestStream()) s.Write(body, 0, body.Length);
                     using (var resp = (HttpWebResponse)req.GetResponse()) { }
                 }
-                catch { }
+                catch (Exception ex)
+                {
+                    HvrRuntimeConfigStore.LogWarningRateLimited("record_action", $"[HvrVoiceAssistant] 同步动作上下文失败：{ex.Message}");
+                }
             });
         }
 
@@ -790,7 +794,10 @@ namespace HvrGlass.Input
                     using (Stream s = req.GetRequestStream()) s.Write(body, 0, body.Length);
                     using (var resp = (HttpWebResponse)req.GetResponse()) { }
                 }
-                catch { }
+                catch (Exception ex)
+                {
+                    HvrRuntimeConfigStore.LogWarningRateLimited("asr_ctx", $"[HvrVoiceAssistant] 推送动态 ASR 上下文失败：{ex.Message}");
+                }
             });
         }
 
@@ -828,7 +835,10 @@ namespace HvrGlass.Input
                     using (Stream s = req.GetRequestStream()) s.Write(body, 0, body.Length);
                     using (var resp = (HttpWebResponse)req.GetResponse()) { }
                 }
-                catch { }
+                catch (Exception ex)
+                {
+                    HvrRuntimeConfigStore.LogWarningRateLimited("live_sub", $"[HvrVoiceAssistant] 切换同声字幕失败：{ex.Message}");
+                }
             });
         }
 
@@ -849,7 +859,10 @@ namespace HvrGlass.Input
                     using (Stream s = req.GetRequestStream()) s.Write(body, 0, body.Length);
                     using (var resp = (HttpWebResponse)req.GetResponse()) { }
                 }
-                catch { }
+                catch (Exception ex)
+                {
+                    HvrRuntimeConfigStore.LogWarningRateLimited("clear_mem", $"[HvrVoiceAssistant] 清空 AI 记忆失败：{ex.Message}");
+                }
             });
         }
 
@@ -1026,8 +1039,9 @@ namespace HvrGlass.Input
                         }
                     });
                 }
-                catch
+                catch (Exception ex)
                 {
+                    HvrRuntimeConfigStore.LogWarningRateLimited("wake_probe", $"[HvrVoiceAssistant] 唤醒词探测异常：{ex.Message}");
                 }
                 finally
                 {
@@ -1438,7 +1452,8 @@ namespace HvrGlass.Input
                     {
                         string json = Encoding.UTF8.GetString(ms.GetBuffer(), 0, totalLen);
                         HvrVoiceStreamEvent ev = null;
-                        try { ev = JsonUtility.FromJson<HvrVoiceStreamEvent>(json); } catch { }
+                        try { ev = JsonUtility.FromJson<HvrVoiceStreamEvent>(json); }
+                        catch (Exception ex) { HvrRuntimeConfigStore.LogWarningRateLimited("ws_json", $"[HvrVoiceAssistant] 解析全双工事件失败：{ex.Message}"); }
                         if (ev != null && !string.IsNullOrEmpty(ev.type))
                         {
                             EnqueueMainThread(() => HandleStreamEventOnMainThread(ev));

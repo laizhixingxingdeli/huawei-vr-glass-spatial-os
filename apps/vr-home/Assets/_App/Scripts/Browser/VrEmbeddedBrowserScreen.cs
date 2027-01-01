@@ -643,7 +643,10 @@ namespace HvrApps.VrHome.Browser
                     HvrVrBrowserNative.hvr_browser_set_unity_target_texture(_browserHandle, IntPtr.Zero);
                     HvrVrBrowserNative.hvr_browser_destroy(_browserHandle);
                 }
-                catch { }
+                catch (Exception ex)
+                {
+                    HvrRuntimeConfigStore.LogWarningRateLimited("browser_destroy", $"[VrEmbeddedBrowser] 释放原生浏览器句柄异常：{ex.Message}");
+                }
                 _browserHandle = IntPtr.Zero;
                 _browserSessionId = 0;
             }
