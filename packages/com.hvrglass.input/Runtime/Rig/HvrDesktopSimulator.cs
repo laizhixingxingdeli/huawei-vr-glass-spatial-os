@@ -44,7 +44,7 @@ namespace HvrGlass.Input
         public void PollDebugHotkeys(HvrTrackingModeDetector detector, HvrDisplayGovernor displayGovernor)
         {
 #if ENABLE_LEGACY_INPUT_MANAGER
-            if (UnityEngine.Input.GetKeyDown(KeyCode.R))
+            if (!HvrUnifiedInputManager.SuppressKeyboardSelect && UnityEngine.Input.GetKeyDown(KeyCode.R))
             {
                 displayGovernor?.Recenter();
             }
@@ -106,15 +106,18 @@ namespace HvrGlass.Input
 
             float h = 0f;
             float v = 0f;
-            if (UnityEngine.Input.GetKey(KeyCode.D)) h += 1f;
-            if (UnityEngine.Input.GetKey(KeyCode.A)) h -= 1f;
-            if (UnityEngine.Input.GetKey(KeyCode.W)) v += 1f;
-            if (UnityEngine.Input.GetKey(KeyCode.S)) v -= 1f;
-            moveInput = Vector2.ClampMagnitude(new Vector2(h, v), 1f);
-
             float verticalDelta = 0f;
-            if (UnityEngine.Input.GetKey(KeyCode.E)) verticalDelta += 1f;
-            if (UnityEngine.Input.GetKey(KeyCode.Q)) verticalDelta -= 1f;
+            if (!HvrUnifiedInputManager.SuppressKeyboardSelect)
+            {
+                if (UnityEngine.Input.GetKey(KeyCode.D)) h += 1f;
+                if (UnityEngine.Input.GetKey(KeyCode.A)) h -= 1f;
+                if (UnityEngine.Input.GetKey(KeyCode.W)) v += 1f;
+                if (UnityEngine.Input.GetKey(KeyCode.S)) v -= 1f;
+
+                if (UnityEngine.Input.GetKey(KeyCode.E)) verticalDelta += 1f;
+                if (UnityEngine.Input.GetKey(KeyCode.Q)) verticalDelta -= 1f;
+            }
+            moveInput = Vector2.ClampMagnitude(new Vector2(h, v), 1f);
 
             Quaternion flatYaw = Quaternion.Euler(0f, _yawDeg, 0f);
             Vector3 planarMove = flatYaw * new Vector3(moveInput.x, 0f, moveInput.y);
