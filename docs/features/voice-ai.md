@@ -27,4 +27,4 @@
 ## 坑点
 - `config/hvr_ai_assistant.json` 含有真实 API Key，已在 `.gitignore` 严格忽略，任何时候不得强制 `git add -f` 提交。
 
-相关代码：`tools/hvr_full_duplex_engine.py`、`tools/hvr-voice-daemon.py`、`packages/com.hvrglass.input/Runtime/Voice/HvrVoiceAssistantService.cs`、`packages/com.hvrglass.ui/Runtime/Diagnostics/HvrLiveSubtitleOverlay.cs`
+相关代码：`services/hvr-voice/hvr_voice/`（`cloud_assistant.py`、`fd_session.py`、`fd_models.py`、`fd_aec_splitter.py`；兼容入口 `tools/hvr-voice-daemon.py`、`tools/hvr_full_duplex_engine.py`）、`packages/com.hvrglass.input/Runtime/Voice/HvrVoiceAssistantService.cs`（及 `.Daemon.cs` / `.FullDuplex.cs`）、`packages/com.hvrglass.ui/Runtime/Diagnostics/HvrLiveSubtitleOverlay.cs`

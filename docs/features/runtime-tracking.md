@@ -24,7 +24,7 @@
 ### AI 可验（不需要戴头显）
 - 运行 `.\tools\build-hvr-runtime.ps1 -RunTests` → 全部 C++ 运行时测试（含 Stereo VIO、双手柄红外 6DoF、OpenXR Action 管线）通过。
 - 启动应用后读取 `hvr_runtime_telemetry.json` → 检查 `tracking_source`、`hid_connected`、`hid_packets` 递增；接 Par-CG012 时 `uvc_running: true`、`vio_inliers > 0`；手柄在线时 `ctrl_left_connected` / `ctrl_right_connected`、`ctrl_left_battery`、`ctrl_left_6dof` 更新。
-- 按 `R` 或长按鼠标中键 → `hvr_hid_protocol.json` 中 `recenter_nonce` 加 1，应用状态朝向归零。
+- 按 `R` 或长按鼠标中键 → `hvr_hid_protocol.local.json` 中 `recenter_nonce` 加 1，应用状态朝向归零，且热重载不覆盖当前 `reclined_mode` 状态。
 ### 需要戴头显验证
 - 转头与侧倾时画面是否跟手、无漂移或果冻感；6DoF 前后俯身视差是否自然、静止时有无微晃。
 - 双手柄在视野内移动与指向 UI 是否精准，移出摄像头视野再移回时 3DoF ↔ 6DoF 切换是否平滑无跳变。
@@ -36,4 +36,4 @@
 - Par-CG012 摄像头以 45fps 交替输出 15fps SLAM 帧与 30fps 红外手柄帧，纯暗室环境会影响头部 VIO 特征点（`vio_features`），但不影响手柄红外 LED 定位。
 - `vr-player` 中按 `F5` 会强制切到头瞄准星覆盖模式（提示按 `F1` 恢复自动），排错追踪模式时注意是否误触。
 
-相关代码：`native/hvr-openxr-runtime/src/hardware/hvr_imu_tracker.cpp`、`hvr_stereo_vio.cpp`、`hvr_controller_tracker.cpp`、`packages/com.hvrglass.core/Runtime/Core/HvrTrackingModeDetector.cs`
+相关代码：`native/hvr-openxr-runtime/src/hardware/hvr_imu_tracker.cpp`、`hvr_stereo_vio.cpp`、`hvr_controller_tracker.cpp`、`native/hvr-openxr-runtime/src/openxr/hvr_openxr_actions.cpp`、`packages/com.hvrglass.core/Runtime/Core/HvrTrackingModeDetector.cs`

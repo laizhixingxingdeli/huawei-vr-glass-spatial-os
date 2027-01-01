@@ -11,7 +11,7 @@
 - `quiet-dismiss`：误唤醒或说完后说「不用了 / 退下 / 下去吧 / 闭嘴」，助手立即静默收起不啰嗦。
 
 ## 用户怎么用
-- **后台自动拉起**：通过 `启动VR空间桌面.bat` 或 `launch-vr-player-direct.ps1` 启动时，自动使用 `tools\.asr-venv` 在后台启动 `hvr-voice-daemon.py`（HTTP `17890` + 全双工 WS `17891`）。
+- **后台自动拉起**：通过 `启动VR空间桌面.bat` 或 `launch-vr-player-direct.ps1` 启动时，自动使用 `tools\.asr-venv` 在后台通过兼容入口 `tools/hvr-voice-daemon.py` 拉起 `services/hvr-voice/` 服务（HTTP `17890` + 全双工 WS `17891`）。
 - **触发方式**：
   - 开启唤醒词时直接说：「小艺小艺，亮度调高一点」「眼镜助手，快进 1 分半」；
   - 按键直呼（无需说唤醒词）：键盘 `F2`、鼠标**侧键 4**、6DoF 手柄 `B`/`Y` 键、蓝牙遥控器语音键，或点击底部 Dock 翡翠绿麦克风图标。
@@ -28,4 +28,4 @@
 ## 坑点
 - 若未通过启动脚本而是单独直接双击运行 `.exe`，后台可能未启动 `hvr-voice-daemon.py`，此时点击麦克风会提示守护进程未连接。
 
-相关代码：`packages/com.hvrglass.input/Runtime/Voice/HvrVoiceIntentParser.cs`、`HvrVoiceUndoManager.cs`、`packages/com.hvrglass.ui/Runtime/Diagnostics/HvrVoiceFloatingHud.cs`、`tools/hvr-voice-daemon.py`
+相关代码：`packages/com.hvrglass.input/Runtime/Voice/HvrVoiceIntentParser.cs`（及 `.Rules.cs` / `.Extractors.cs`）、`HvrVoiceUndoManager.cs`、`packages/com.hvrglass.ui/Runtime/Diagnostics/HvrVoiceFloatingHud.cs`、`services/hvr-voice/`（兼容入口 `tools/hvr-voice-daemon.py`）

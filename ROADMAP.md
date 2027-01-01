@@ -7,7 +7,7 @@
 
 ## 🚧 正在做
 
-- [ ] 代码检视问题修复与超大文件模块化拆分（分支 `fix/code-review-hardening`：P1 配置竞态与本地覆盖层 / Logger 引用计数 / 宽字符路径、P2 参数对齐 / 关键异常日志 / 超大单文件拆分、P3 OpenXR 句柄级联清理）
+- [ ] 代码检视问题修复与超大文件模块化拆分（分支 `fix/code-review-hardening`，已完成全部修复、模块化拆分与 AI 自验，待实机验收合并：P1 配置竞态与本地覆盖层 / Logger 引用计数 / 宽字符路径、P2 参数对齐 / 关键异常日志 / 超大单文件拆分、P3 OpenXR 句柄级联清理）
 
 ## 📋 下一步
 
@@ -19,16 +19,16 @@
 
 ## 🧹 技术债（分阶段处理，不赶功能时做）
 
-- [ ] 拆分 `apps/vr-player/Assets/_App/Scripts/AppController.cs`（约 2900 行）
-- [ ] 拆分 `apps/vr-home/Assets/_App/Scripts/AppController.cs`（约 1800 行）
-- [ ] 语音服务独立到 `services/hvr-voice/`：`hvr-voice-daemon.py`（约 2900 行）、`hvr_full_duplex_engine.py`（约 1800 行），补 `requirements.txt`
-- [ ] 拆分 `HvrVoiceAssistantService.cs`（约 1700 行）、`HvrVoiceIntentParser.cs`（约 1500 行）
-- [ ] `native/hvr-openxr-runtime/config/hvr_optics_profile.json` 会被程序运行时写入个人设置（瞳距、平躺、透视），却被 git 跟踪 → 改为“默认模板 + 本地覆盖文件（忽略）”
+- [x] 拆分 `apps/vr-player/Assets/_App/Scripts/AppController.cs`（已拆分为 5 个 `<620` 行 `partial class` 子文件）
+- [x] 拆分 `apps/vr-home/Assets/_App/Scripts/AppController.cs`（已拆分为 4 个 `<620` 行 `partial class` 子文件）
+- [x] 语音服务独立到 `services/hvr-voice/`：`hvr-voice-daemon.py`、`hvr_full_duplex_engine.py` 模块化拆分至 `<790` 行子模块并补齐 `requirements.txt`（`tools/` 保留向后兼容入口）
+- [x] 拆分 `HvrVoiceAssistantService.cs`、`HvrVoiceIntentParser.cs`（均已拆分为 `<740` 行 `partial class` 子文件）
+- [x] `native/hvr-openxr-runtime/config/hvr_optics_profile.json` 会被程序运行时写入个人设置（瞳距、平躺、透视），却被 git 跟踪 → 已改为「只读默认模板 + `.gitignore` 忽略的 `*.local.json` 本地覆盖层」
 - [ ] `apps/vr-home/Assets/_App/Scenes/VrHomeMain.unity` 每次构建/冒烟测试都会被重新生成，产生几百行无意义的 fileID 变化 → 改为构建时生成到临时位置，或不再跟踪该场景文件
 
 ## 🐞 已知问题
 
-- 本地在设置里改过瞳距后，运行时测试「Optics profile values match CV10」会失败：测试读的是被程序改写过的 `hvr_optics_profile.json`（非代码问题，随上方技术债一并解决）
+- （暂无；原本地修改瞳距后 `Optics profile values match CV10` 单测失败问题已在 `fix/code-review-hardening` 通过 `*.local.json` 覆盖层解决）
 
 ## ✅ 已完成
 

@@ -6,7 +6,7 @@
 - `compositor-output-modes`：支持 Direct Mode 直出、DXGI Flip-Model 扩展屏高速锁定输出（`DISPLAY\HWV0003` `3200×1600 @ 90Hz`）以及无头显双目桌面预览模式（`preview`）。
 - `late-latching-atw`：扫描输出前重采样 1000Hz 最新 IMU 四元数，通过旋转差分矩阵 `R(q_render⁻¹ · q_latest)` 在像素着色器执行 3DoF 球面异步时间扭曲（ATW）。
 - `dropped-frame-reprojection`：应用加载卡顿或错过 VBlank 超时时，自动复用 GPU 末帧快照继续按最新头姿重投影，避免画面冻结拖拽或黑闪。
-- `hot-reload-profile`：合成器每数帧无锁热加载 `hvr_optics_profile.json`，光学/透视/平躺参数无需重启即刻生效。
+- `hot-reload-profile`：合成器每数帧通过双文件组合时间戳无锁热加载 `hvr_optics_profile.json` + `hvr_optics_profile.local.json`（宽字符路径兼容），光学/透视/平躺参数无需重启即刻生效。
 - `hmd-transition-curtain`：`vr-home` 与 `vr-player` 进程接力切换期间由 `hvr-hmd-curtain.ps1` 铺设纯黑防闪烁过渡幕布，不闪露 Windows 桌面壁纸。
 
 ## 用户怎么用
@@ -31,5 +31,6 @@
 ## 坑点
 - 本方案通过进程级环境变量 `XR_RUNTIME_JSON` 绑定自研运行时，不改写系统注册表默认 OpenXR 运行时；若直接双击 `builds\vr-home\vr-home.exe` 而不走启动脚本，可能会回退到系统里安装的其它 OpenXR 运行时（如 SteamVR）。
 - 无头显运行桌面预览模式时，刷新率受桌面显示器 VSync（如 60Hz/144Hz）约束，遥测 `compositor_fps` 不等于 90 属正常现象。
+- Unity 启动阶段会先创建并销毁一次探测用 `XrInstance`，运行时日志采用引用计数保护，异常退出时亦自动级联释放残留 `Session` / `Swapchain` / `Space` / `ActionSet`。
 
-相关代码：`native/hvr-openxr-runtime/src/compositor/hvr_d3d11_compositor.cpp`、`native/hvr-openxr-runtime/src/openxr/hvr_openxr_runtime.cpp`、`tools/hvr-shell-host.ps1`、`tools/hvr-hmd-curtain.ps1`
+相关代码：`native/hvr-openxr-runtime/src/compositor/hvr_d3d11_compositor.cpp`（及 `_output.cpp` / `_shaders.cpp`）、`native/hvr-openxr-runtime/src/openxr/hvr_openxr_runtime.cpp`（及 `_session.cpp` / `_actions.cpp`）、`tools/hvr-shell-host.ps1`、`tools/hvr-hmd-curtain.ps1`
