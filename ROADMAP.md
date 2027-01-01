@@ -19,7 +19,7 @@
 
 ## 🧹 技术债（分阶段处理，不赶功能时做）
 
-- [ ] `apps/vr-home/Assets/_App/Scenes/VrHomeMain.unity` 每次构建/冒烟测试都会被重新生成，产生几百行无意义的 fileID 变化 → 改为构建时生成到临时位置，或不再跟踪该场景文件
+- （暂无）
 
 ## 🐞 已知问题
 
@@ -29,6 +29,7 @@
 
 ### 未发布（`main`，v0.1.0 之后）
 
+- 主页与工具：消除 `VrHomeMain.unity` 构建与冒烟自测时的无意义随机 `fileID` 重生变更（幂等复用已有主场景、内存校验一键建场逻辑、保护增量构建缓存，并在 `git worktree` 副工作树构建时跳过覆写桌面快捷方式）
 - 架构与稳定性加固：运行时光学/HID 配置改为「只读默认模板 + 稀疏 `*.local.json` 本地覆盖层」（跨进程共享读锁、组合哈希戳按需热同步、隔离个人瞳距/平躺设置）；修复 OpenXR 多实例日志引用计数、宽字符路径与 `xrDestroyAction` 悬垂绑定；将 C++ 运行时/合成器、C# 双应用 `AppController` 与语音服务全部拆分为 `<800` 行子模块，并将 Python 语音守护进程与全双工引擎独立至 `services/hvr-voice/`（补齐 `requirements.txt` 与 `tools/` 兼容入口）
 - 工具与自验：新增跨应用状态上报 `HvrAppStateReporter`、扩展 `tools/doctor.ps1` 旧构建/硬件体检、新增 `tools/hvr-ctl.ps1` 自动化驱动工具与 `.agents/skills/verify-hvr/SKILL.md` 验证技能
 - 工程管理：新增 `AGENTS.md` 开发规范、`ROADMAP.md` 任务清单、`docs/features/` 行为级功能地图（15 篇 + 回归索引），并将两个 Unity 应用自测精简为轻量冒烟测试
