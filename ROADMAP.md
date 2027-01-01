@@ -7,11 +7,11 @@
 
 ## 🚧 正在做
 
-- （当前无进行中任务）
+- [ ] VR 钢琴裸手追踪与空间弹琴原型（分支 `feat/vr-piano`，worktree `c:\program1\VR-piano`）
 
 ## 📋 下一步
 
-- [ ] VR 钢琴追踪（分支 `feat/vr-piano`；草稿已在本地 `tools/vr-piano-tracker/`、`tools/launch-vr-piano-cam.ps1`，尚未提交）
+- （当前无待排期任务）
 
 ## 💡 想法池（以后再说）
 
