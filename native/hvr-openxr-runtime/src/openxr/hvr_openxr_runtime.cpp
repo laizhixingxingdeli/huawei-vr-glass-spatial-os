@@ -383,10 +383,11 @@ XrResult XRAPI_CALL hvr_xrCreateInstance(const XrInstanceCreateInfo* createInfo,
     }
 
     std::string optics_path = ResolveConfigFile("HVR_OPTICS_PROFILE", "hvr_optics_profile.json");
-    LoadOpticsProfile(optics_path, inst->optics);
+    LoadEffectiveOpticsProfile(optics_path, inst->optics);
 
     std::string hid_path = ResolveConfigFile("HVR_HID_PROTOCOL", "hvr_hid_protocol.json");
-    LoadHidProtocolConfig(hid_path, inst->hid_cfg);
+    LoadEffectiveHidProtocolConfig(hid_path, inst->hid_cfg);
+    inst->hid_cfg.reclined_mode = inst->optics.reclined_mode;
 
     inst->tracker.Start(inst->hid_cfg, inst->optics.standing_eye_height_meters);
 

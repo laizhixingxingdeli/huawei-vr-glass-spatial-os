@@ -331,15 +331,7 @@ bool HvrHeadsetTracker::Start(const HvrHidProtocolConfig& hid_cfg, float standin
 
     running_.store(true);
     hid_config_path_ = ResolveConfigFile("HVR_HID_PROTOCOL", "hvr_hid_protocol.json");
-    last_hid_cfg_mtime_ = 0;
-    if (!hid_config_path_.empty()) {
-        std::wstring wpath = Utf8ToWideSmart(hid_config_path_);
-        WIN32_FILE_ATTRIBUTE_DATA fad{};
-        if (!wpath.empty() && GetFileAttributesExW(wpath.c_str(), GetFileExInfoStandard, &fad)) {
-            last_hid_cfg_mtime_ = (static_cast<uint64_t>(fad.ftLastWriteTime.dwHighDateTime) << 32) |
-                                  fad.ftLastWriteTime.dwLowDateTime;
-        }
-    }
+    last_hid_cfg_mtime_ = GetEffectiveConfigStamp(hid_config_path_);
     hid_thread_ = std::thread(&HvrHeadsetTracker::HidWorkerLoop, this);
     if (cfg_.enable_opentrack_udp && cfg_.opentrack_udp_port > 0) {
         udp_thread_ = std::thread(&HvrHeadsetTracker::UdpWorkerLoop, this);
@@ -805,16 +797,10 @@ void HvrHeadsetTracker::UdpWorkerLoop() {
 
 void HvrHeadsetTracker::CheckHotReloadHidConfig() {
     if (hid_config_path_.empty()) return;
-    std::wstring wpath = PathToWideSmart(hid_config_path_);
-    if (wpath.empty()) return;
-    WIN32_FILE_ATTRIBUTE_DATA fad{};
-    if (!GetFileAttributesExW(wpath.c_str(), GetFileExInfoStandard, &fad)) return;
-    if (fad.nFileSizeHigh == 0 && fad.nFileSizeLow < 24) return; // Ignore mid-write truncated file
-    uint64_t mt = (static_cast<uint64_t>(fad.ftLastWriteTime.dwHighDateTime) << 32) |
-                  fad.ftLastWriteTime.dwLowDateTime;
+    uint64_t mt = GetEffectiveConfigStamp(hid_config_path_);
     if (mt != 0 && mt != last_hid_cfg_mtime_) {
         HvrHidProtocolConfig reloaded = cfg_;
-        if (LoadHidProtocolConfig(hid_config_path_, reloaded)) {
+        if (LoadEffectiveHidProtocolConfig(hid_config_path_, reloaded)) {
             last_hid_cfg_mtime_ = mt; // Latch mtime ONLY after valid parse succeeds!
             cfg_.mount_pitch_offset_deg = reloaded.mount_pitch_offset_deg;
             cfg_.mount_roll_offset_deg = reloaded.mount_roll_offset_deg;
@@ -822,8 +808,8 @@ void HvrHeadsetTracker::CheckHotReloadHidConfig() {
             cfg_.axis_map_y = reloaded.axis_map_y;
             cfg_.axis_map_z = reloaded.axis_map_z;
             cfg_.madgwick_beta = reloaded.madgwick_beta;
-            cfg_.reclined_mode = reloaded.reclined_mode;
-            reclined_mode_.store(cfg_.reclined_mode);
+            // Note: reclined_mode single source of truth is hvr_optics_profile(.local).json via SetReclinedMode;
+            // do not clobber live reclined_mode_ when recenter_nonce or mount offsets hot-reload!
             ahrs_.SetBeta(cfg_.madgwick_beta);
 
             if (cfg_.enable_stereo_vio_6dof != reloaded.enable_stereo_vio_6dof) {

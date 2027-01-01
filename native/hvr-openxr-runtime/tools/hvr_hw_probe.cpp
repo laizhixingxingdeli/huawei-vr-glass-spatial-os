@@ -258,7 +258,7 @@ void ProbeControllersLive(int duration_seconds, bool test_haptic) {
 
     HvrHidProtocolConfig cfg{};
     std::string cfg_path = ResolveConfigFile("HVR_HID_PROTOCOL", "hvr_hid_protocol.json");
-    LoadHidProtocolConfig(cfg_path, cfg);
+    LoadEffectiveHidProtocolConfig(cfg_path, cfg);
 
     HvrHeadsetTracker tracker;
     tracker.Start(cfg, 1.25f);

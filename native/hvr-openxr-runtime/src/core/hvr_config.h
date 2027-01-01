@@ -139,6 +139,10 @@ void ComputePerEyeDiopterCompensation(
 
 bool LoadOpticsProfile(const std::string& path, HvrOpticsProfile& out_profile);
 bool LoadHidProtocolConfig(const std::string& path, HvrHidProtocolConfig& out_config);
+bool LoadEffectiveOpticsProfile(const std::string& base_path, HvrOpticsProfile& out_profile);
+bool LoadEffectiveHidProtocolConfig(const std::string& base_path, HvrHidProtocolConfig& out_config);
+std::string DeriveLocalOverridePath(const std::string& base_path);
+uint64_t GetEffectiveConfigStamp(const std::string& base_path);
 std::string ResolveConfigFile(const char* env_override_var, const std::string& filename);
 std::vector<uint8_t> ParseHexBytes(const std::string& hex_str);
 
