@@ -1,0 +1,431 @@
+"""Stage 1 Bare-Hand Piano Prototype using Android Phone Camera + Low-Latency Synth + UDP Bridge.
+
+Supports:
+  - Android 14+ native USB Webcam (UVC) via --source auto / 0 / 1 / 2
+  - Android DroidCam over USB (adb forward tcp:4747) via --source droidcam-usb
+  - Android IP Webcam over USB (adb forward tcp:8080) via --source ipwebcam-usb
+  - Any HTTP MJPEG / RTSP / Wi-Fi stream via --source http://<ip>:<port>/video
+"""
+
+from __future__ import annotations
+
+import argparse
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import List, Optional, Tuple
+from urllib.request import urlopen
+
+import cv2
+import numpy as np
+
+from hand_tracker import HAND_CONNECTIONS, MediaPipeHandTracker
+from piano_layout import DeskCalibration, PianoLayout, midi_to_name
+from piano_synth import PianoSynth
+from tap_detector import BareHandTapDetector, FINGERTIP_INDICES, TapDetectorConfig
+from udp_bridge import PianoUdpBridge
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+CALIB_PATH = REPO_ROOT / "config" / "piano_desk_calibration.json"
+
+
+def _adb_forward(port: int) -> bool:
+    adb = shutil.which("adb")
+    if not adb:
+        print("[ADB] adb.exe not found in PATH.")
+        return False
+    res = subprocess.run([adb, "forward", f"tcp:{port}", f"tcp:{port}"], capture_output=True, text=True)
+    if res.returncode != 0:
+        print(f"[ADB] forward tcp:{port} failed: {res.stderr.strip() or res.stdout.strip()}")
+        return False
+    print(f"[ADB] Forwarded USB tcp:{port} -> phone tcp:{port}")
+    return True
+
+
+def _probe_http_stream(url: str, timeout: float = 0.8) -> bool:
+    try:
+        with urlopen(url, timeout=timeout) as resp:
+            return resp.status == 200
+    except Exception:
+        return False
+
+
+def _open_uvc_camera(index: int, width: int, height: int, fps: int) -> Optional[cv2.VideoCapture]:
+    cap = cv2.VideoCapture(index, cv2.CAP_DSHOW)
+    if not cap.isOpened():
+        cap.release()
+        return None
+    cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+    cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
+    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
+    cap.set(cv2.CAP_PROP_FPS, fps)
+    cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+
+    ok, frame = cap.read()
+    if not ok or frame is None:
+        cap.release()
+        return None
+    h, w = frame.shape[:2]
+    # Skip HUAWEI Par-CG012 6DoF grayscale stereo fisheye (640x481) automatically
+    if w == 640 and h == 481:
+        print(f"[Camera] Skipping Par-CG012 VR tracking camera at index {index} (640x481).")
+        cap.release()
+        return None
+    print(f"[Camera] Opened UVC index {index}: {w}x{h} @ {cap.get(cv2.CAP_PROP_FPS):.1f}fps")
+    return cap
+
+
+def open_video_source(source: str, width: int, height: int, fps: int) -> Tuple[Optional[cv2.VideoCapture], str]:
+    src = source.strip()
+
+    if src.lower() == "droidcam-usb":
+        _adb_forward(4747)
+        url = "http://127.0.0.1:4747/video"
+        cap = cv2.VideoCapture(url)
+        cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+        return (cap if cap.isOpened() else None), url
+
+    if src.lower() == "ipwebcam-usb":
+        _adb_forward(8080)
+        url = "http://127.0.0.1:8080/video"
+        cap = cv2.VideoCapture(url)
+        cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+        return (cap if cap.isOpened() else None), url
+
+    if src.startswith(("http://", "https://", "rtsp://")):
+        cap = cv2.VideoCapture(src)
+        cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+        return (cap if cap.isOpened() else None), src
+
+    if src.isdigit():
+        idx = int(src)
+        cap = _open_uvc_camera(idx, width, height, fps)
+        return cap, f"uvc:{idx}"
+
+    # Auto mode:
+    # 1) Try local USB-forwarded DroidCam (4747) or IP Webcam (8080) first if already running
+    for port, label in ((4747, "DroidCam"), (8080, "IP Webcam")):
+        url = f"http://127.0.0.1:{port}/video"
+        if _probe_http_stream(url):
+            cap = cv2.VideoCapture(url)
+            cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+            if cap.isOpened():
+                print(f"[Camera] Auto-connected to {label} at {url}")
+                return cap, url
+
+    # 2) Scan UVC cameras (prefer highest non-Par-CG012 index so external Android USB webcam beats built-in cam)
+    candidates: List[int] = []
+    for idx in range(5):
+        cap = _open_uvc_camera(idx, width, height, fps)
+        if cap is not None:
+            cap.release()
+            candidates.append(idx)
+
+    if candidates:
+        chosen = candidates[-1]
+        cap = _open_uvc_camera(chosen, width, height, fps)
+        return cap, f"uvc:{chosen}"
+
+    return None, "none"
+
+
+def draw_piano_overlay(
+    frame: np.ndarray,
+    layout: PianoLayout,
+    calibration: DeskCalibration,
+    active_notes: set[int],
+    hovered_notes: set[int],
+    calib_clicks: List[Tuple[int, int]],
+) -> np.ndarray:
+    overlay = frame.copy()
+
+    # Draw white keys first
+    for key in layout.white_keys:
+        poly = np.array(calibration.key_polygon_px(key), dtype=np.int32)
+        if key.midi_note in active_notes:
+            color = (255, 220, 60)  # bright cyan-gold press
+        elif key.midi_note in hovered_notes:
+            color = (240, 210, 150)  # soft sky-blue hover
+        else:
+            color = (245, 245, 245)
+        cv2.fillPoly(overlay, [poly], color)
+        cv2.polylines(overlay, [poly], isClosed=True, color=(70, 70, 70), thickness=1, lineType=cv2.LINE_AA)
+
+        # Label C notes so player immediately sees octaves
+        if key.midi_note % 12 == 0:
+            lx, ly = calibration.kb_to_img(key.u_center, 0.88)
+            cv2.putText(
+                overlay,
+                key.name,
+                (int(lx) - 10, int(ly) + 4),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.45,
+                (30, 30, 30),
+                1,
+                cv2.LINE_AA,
+            )
+
+    # Draw black keys on top
+    for key in layout.black_keys:
+        poly = np.array(calibration.key_polygon_px(key), dtype=np.int32)
+        if key.midi_note in active_notes:
+            color = (60, 200, 255)  # vivid amber-gold press
+        elif key.midi_note in hovered_notes:
+            color = (160, 120, 60)  # muted hover
+        else:
+            color = (30, 32, 38)
+        cv2.fillPoly(overlay, [poly], color)
+        cv2.polylines(overlay, [poly], isClosed=True, color=(120, 120, 130), thickness=1, lineType=cv2.LINE_AA)
+
+    blended = cv2.addWeighted(overlay, 0.52, frame, 0.48, 0.0)
+
+    # Crisp outer keyboard border
+    outer = np.array(
+        [
+            calibration.kb_to_img(0.0, 0.0),
+            calibration.kb_to_img(1.0, 0.0),
+            calibration.kb_to_img(1.0, 1.0),
+            calibration.kb_to_img(0.0, 1.0),
+        ],
+        dtype=np.int32,
+    )
+    cv2.polylines(blended, [outer], isClosed=True, color=(0, 220, 255), thickness=2, lineType=cv2.LINE_AA)
+
+    # Draw in-progress 4-corner calibration clicks
+    corner_labels = ("1:TL", "2:TR", "3:BR", "4:BL")
+    for idx, (cx, cy) in enumerate(calib_clicks):
+        cv2.circle(blended, (cx, cy), 8, (0, 80, 255), -1, cv2.LINE_AA)
+        cv2.putText(
+            blended,
+            corner_labels[idx],
+            (cx + 10, cy - 6),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.55,
+            (0, 255, 255),
+            2,
+            cv2.LINE_AA,
+        )
+
+    return blended
+
+
+def draw_hands(frame: np.ndarray, hands, detector: BareHandTapDetector) -> None:  # noqa: ANN001
+    for h in hands:
+        pts = [(int(round(x)), int(round(y))) for x, y, _ in h.landmarks_px]
+        for a, b in HAND_CONNECTIONS:
+            cv2.line(frame, pts[a], pts[b], (140, 220, 140), 1, cv2.LINE_AA)
+        for idx, (x, y) in enumerate(pts):
+            if idx not in FINGERTIP_INDICES:
+                cv2.circle(frame, (x, y), 2, (200, 255, 200), -1, cv2.LINE_AA)
+
+    for st in detector.debug_states:
+        p = (int(round(st.px)), int(round(st.py)))
+        if st.pressed_midi is not None:
+            cv2.circle(frame, p, 10, (0, 255, 255), -1, cv2.LINE_AA)
+            cv2.circle(frame, p, 14, (0, 180, 255), 2, cv2.LINE_AA)
+        elif st.in_keyboard:
+            cv2.circle(frame, p, 7, (255, 200, 80), -1, cv2.LINE_AA)
+        else:
+            cv2.circle(frame, p, 5, (140, 140, 160), -1, cv2.LINE_AA)
+
+
+def play_demo_arpeggio(synth: PianoSynth) -> None:
+    for midi in (60, 64, 67, 72):
+        synth.note_on(midi, 96)
+        time.sleep(0.08)
+    time.sleep(0.15)
+    for midi in (60, 64, 67, 72):
+        synth.note_off(midi)
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="VR Piano Stage 1: Android Camera Bare-Hand Piano Prototype")
+    parser.add_argument(
+        "--source",
+        default="auto",
+        help="Camera source: auto | 0 | 1 | droidcam-usb | ipwebcam-usb | http://<ip>:<port>/video",
+    )
+    parser.add_argument("--width", type=int, default=1280)
+    parser.add_argument("--height", type=int, default=720)
+    parser.add_argument("--fps", type=int, default=60)
+    parser.add_argument("--octaves", type=int, default=2, choices=(1, 2, 3))
+    parser.add_argument("--start-midi", type=int, default=60, help="Lowest MIDI note (60=C4, 48=C3)")
+    parser.add_argument("--mirror", action="store_true", help="Mirror image horizontally")
+    parser.add_argument("--flip180", action="store_true", help="Rotate image 180 degrees")
+    parser.add_argument("--udp-port", type=int, default=28765, help="Localhost UDP broadcast port for Unity")
+    parser.add_argument("--no-audio", action="store_true", help="Disable local synthesizer output")
+    return parser.parse_args()
+
+
+def main() -> int:
+    args = parse_args()
+    cap, source_desc = open_video_source(args.source, args.width, args.height, args.fps)
+    if cap is None:
+        print(
+            "\n[ERROR] No usable camera found.\n"
+            "  - Android 14+ Webcam: plug USB -> switch USB mode to 'Webcam', then run again.\n"
+            "  - DroidCam USB: open DroidCam on phone + USB Debugging -> run with '--source droidcam-usb'\n"
+            "  - IP Webcam USB: open IP Webcam on phone + USB Debugging -> run with '--source ipwebcam-usb'\n"
+            "  - Wi-Fi stream: run with '--source http://<phone-ip>:4747/video'\n"
+        )
+        return 1
+
+    ok, first_frame = cap.read()
+    if not ok or first_frame is None:
+        print("[ERROR] Failed to grab initial frame from camera.")
+        cap.release()
+        return 1
+
+    fh, fw = first_frame.shape[:2]
+    layout = PianoLayout(start_midi=args.start_midi, num_octaves=args.octaves)
+    calibration = DeskCalibration.load(CALIB_PATH) or DeskCalibration.default_for_frame(fw, fh)
+    tap_cfg = TapDetectorConfig()
+    detector = BareHandTapDetector(layout, calibration, tap_cfg)
+    tracker = MediaPipeHandTracker(num_hands=2)
+    udp = PianoUdpBridge(port=args.udp_port)
+    synth = PianoSynth()
+    if not args.no_audio:
+        synth.start()
+
+    mirror = args.mirror
+    flip180 = args.flip180
+    calibrating = False
+    calib_clicks: List[Tuple[int, int]] = []
+
+    win_name = "VR Piano Stage 1 - Bare-Hand Desk Tracker (C:Calibrate M:Mirror F:180 Space:TestAudio Q:Quit)"
+    cv2.namedWindow(win_name, cv2.WINDOW_NORMAL)
+    cv2.resizeWindow(win_name, min(1280, fw), min(720, fh))
+
+    def on_mouse(event, x, y, flags, param) -> None:  # noqa: ANN001
+        nonlocal calibrating, calibration, calib_clicks
+        if event != cv2.EVENT_LBUTTONDOWN or not calibrating:
+            return
+        calib_clicks.append((x, y))
+        print(f"[Calib] Corner {len(calib_clicks)}/4: ({x}, {y})")
+        if len(calib_clicks) == 4:
+            calibration = DeskCalibration(calib_clicks)
+            calibration.save(CALIB_PATH)
+            detector.calibration = calibration
+            detector.reset()
+            calib_clicks = []
+            calibrating = False
+            print(f"[Calib] Saved 4-corner desk calibration to {CALIB_PATH}")
+
+    cv2.setMouseCallback(win_name, on_mouse)
+
+    print(
+        f"\n[VR Piano Stage 1] Running on {source_desc} ({fw}x{fh}) | UDP 127.0.0.1:{args.udp_port}\n"
+        "  Keys: [C] 4-point Desk Calibrate | [M] Mirror | [F] Flip 180 | "
+        "[ / ] Sensitivity | [1/2/3] Octaves | [Space] Audio Test | [R] Reset Calib | [Q] Quit\n"
+    )
+
+    fps_ema = 0.0
+    t_prev = time.perf_counter()
+
+    try:
+        while True:
+            ok, frame = cap.read()
+            if not ok or frame is None:
+                time.sleep(0.005)
+                continue
+
+            if flip180:
+                frame = cv2.rotate(frame, cv2.ROTATE_180)
+            if mirror:
+                frame = cv2.flip(frame, 1)
+
+            now = time.perf_counter()
+            dt = max(1e-4, now - t_prev)
+            t_prev = now
+            fps_ema = (0.9 * fps_ema + 0.1 * (1.0 / dt)) if fps_ema > 0 else (1.0 / dt)
+
+            hands = tracker.process_bgr(frame, now)
+            events = detector.update(hands, now)
+
+            if not args.no_audio:
+                for ev in events:
+                    if ev.event_type == "note_on":
+                        synth.note_on(ev.midi_note, ev.velocity)
+                    elif ev.event_type == "note_off":
+                        synth.note_off(ev.midi_note)
+
+            udp.send_frame(now, calibration, hands, detector.active_notes.keys(), detector.hovered_notes, events)
+
+            vis = draw_piano_overlay(
+                frame,
+                layout,
+                calibration,
+                set(detector.active_notes.keys()),
+                detector.hovered_notes,
+                calib_clicks,
+            )
+            draw_hands(vis, hands, detector)
+
+            # Top status bar
+            cv2.rectangle(vis, (0, 0), (vis.shape[1], 56), (18, 20, 26), -1)
+            active_str = " ".join(midi_to_name(m) for m in sorted(detector.active_notes.keys())) or "-"
+            status_line1 = (
+                f"SRC:{source_desc} | FPS:{fps_ema:4.1f} | Hands:{len(hands)} | "
+                f"Oct:{layout.num_octaves} | Sens:{tap_cfg.strike_vel_threshold:.2f} | Notes: {active_str}"
+            )
+            if calibrating:
+                prompts = ("1/4 Top-Left", "2/4 Top-Right", "3/4 Bottom-Right", "4/4 Bottom-Left")
+                status_line2 = f"CALIBRATING -> Click desk corner {prompts[len(calib_clicks)]} (Esc to cancel)"
+                line2_color = (0, 230, 255)
+            else:
+                status_line2 = "C:Calibrate  M:Mirror  F:Flip180  [/]:Sensitivity  1/2/3:Octaves  Space:TestSound  Q:Quit"
+                line2_color = (185, 195, 210)
+
+            cv2.putText(vis, status_line1, (12, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.56, (240, 245, 255), 1, cv2.LINE_AA)
+            cv2.putText(vis, status_line2, (12, 46), cv2.FONT_HERSHEY_SIMPLEX, 0.48, line2_color, 1, cv2.LINE_AA)
+
+            cv2.imshow(win_name, vis)
+            key = cv2.waitKey(1) & 0xFF
+            if key in (ord("q"), ord("Q")):
+                break
+            elif key == 27:  # Esc
+                if calibrating:
+                    calibrating = False
+                    calib_clicks = []
+                else:
+                    break
+            elif key in (ord("c"), ord("C")):
+                calibrating = True
+                calib_clicks = []
+                print("[Calib] Click 4 corners on desk: Top-Left -> Top-Right -> Bottom-Right -> Bottom-Left")
+            elif key in (ord("r"), ord("R")):
+                calibration = DeskCalibration.default_for_frame(vis.shape[1], vis.shape[0])
+                detector.calibration = calibration
+                detector.reset()
+                print("[Calib] Reset to default trapezoid.")
+            elif key in (ord("m"), ord("M")):
+                mirror = not mirror
+            elif key in (ord("f"), ord("F")):
+                flip180 = not flip180
+            elif key == ord("["):
+                tap_cfg.strike_vel_threshold = max(0.45, round(tap_cfg.strike_vel_threshold - 0.1, 2))
+            elif key == ord("]"):
+                tap_cfg.strike_vel_threshold = min(3.0, round(tap_cfg.strike_vel_threshold + 0.1, 2))
+            elif key in (ord("1"), ord("2"), ord("3")):
+                octaves = int(chr(key))
+                start_midi = 48 if octaves == 3 else 60
+                layout = PianoLayout(start_midi=start_midi, num_octaves=octaves)
+                detector.layout = layout
+                detector.reset()
+            elif key == ord(" "):
+                if not args.no_audio:
+                    play_demo_arpeggio(synth)
+    finally:
+        synth.stop()
+        tracker.close()
+        udp.close()
+        cap.release()
+        cv2.destroyAllWindows()
+
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
