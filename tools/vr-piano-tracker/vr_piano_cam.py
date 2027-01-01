@@ -21,6 +21,7 @@ from urllib.request import urlopen
 import cv2
 import numpy as np
 
+from adb_camera import AdbScrcpyCamera, list_adb_devices
 from hand_tracker import HAND_CONNECTIONS, MediaPipeHandTracker
 from piano_layout import DeskCalibration, PianoLayout, midi_to_name
 from piano_synth import PianoSynth
@@ -77,8 +78,23 @@ def _open_uvc_camera(index: int, width: int, height: int, fps: int) -> Optional[
     return cap
 
 
-def open_video_source(source: str, width: int, height: int, fps: int) -> Tuple[Optional[cv2.VideoCapture], str]:
+def open_video_source(
+    source: str,
+    width: int,
+    height: int,
+    fps: int,
+    high_speed: bool = True,
+) -> Tuple[Optional[object], str]:
     src = source.strip()
+
+    if src.lower().startswith("adb"):
+        cam_id = "0"
+        if ":" in src:
+            cam_id = src.split(":", 1)[1].strip() or "0"
+        cam = AdbScrcpyCamera(width=width, height=height, fps=fps, camera_id=cam_id, high_speed=high_speed)
+        if cam.open():
+            return cam, cam.mode_desc
+        return None, "adb-failed"
 
     if src.lower() == "droidcam-usb":
         _adb_forward(4747)
@@ -105,7 +121,14 @@ def open_video_source(source: str, width: int, height: int, fps: int) -> Tuple[O
         return cap, f"uvc:{idx}"
 
     # Auto mode:
-    # 1) Try local USB-forwarded DroidCam (4747) or IP Webcam (8080) first if already running
+    # 1) Zero-app Android USB camera via ADB + scrcpy-server (60fps RGB!)
+    if list_adb_devices():
+        cam = AdbScrcpyCamera(width=width, height=height, fps=fps, camera_id="0", high_speed=high_speed)
+        if cam.open():
+            print(f"[Camera] Auto-connected to Android USB camera: {cam.mode_desc}")
+            return cam, cam.mode_desc
+
+    # 2) Try local USB-forwarded DroidCam (4747) or IP Webcam (8080) if already running
     for port, label in ((4747, "DroidCam"), (8080, "IP Webcam")):
         url = f"http://127.0.0.1:{port}/video"
         if _probe_http_stream(url):
@@ -115,7 +138,7 @@ def open_video_source(source: str, width: int, height: int, fps: int) -> Tuple[O
                 print(f"[Camera] Auto-connected to {label} at {url}")
                 return cap, url
 
-    # 2) Scan UVC cameras (prefer highest non-Par-CG012 index so external Android USB webcam beats built-in cam)
+    # 3) Scan UVC cameras (prefer highest non-Par-CG012 index so external Android USB webcam beats built-in cam)
     candidates: List[int] = []
     for idx in range(5):
         cap = _open_uvc_camera(idx, width, height, fps)
@@ -245,8 +268,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--source",
         default="auto",
-        help="Camera source: auto | 0 | 1 | droidcam-usb | ipwebcam-usb | http://<ip>:<port>/video",
+        help="Camera source: auto | adb | adb:0 | adb:1 | 0 | 1 | droidcam-usb | ipwebcam-usb | http://<ip>:<port>/video",
     )
+    parser.add_argument("--no-high-speed", action="store_true", help="Use standard 30fps instead of high-speed 60fps for ADB camera")
     parser.add_argument("--width", type=int, default=1280)
     parser.add_argument("--height", type=int, default=720)
     parser.add_argument("--fps", type=int, default=60)
@@ -261,7 +285,13 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> int:
     args = parse_args()
-    cap, source_desc = open_video_source(args.source, args.width, args.height, args.fps)
+    cap, source_desc = open_video_source(
+        args.source,
+        args.width,
+        args.height,
+        args.fps,
+        high_speed=not args.no_high_speed,
+    )
     if cap is None:
         print(
             "\n[ERROR] No usable camera found.\n"

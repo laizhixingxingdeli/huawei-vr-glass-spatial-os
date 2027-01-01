@@ -50,6 +50,7 @@ tools/.*-venv/
 .venv/
 venv/
 tools/vr-piano-tracker/models/*.task
+tools/vr-piano-tracker/models/scrcpy-server*
 __pycache__/
 *.pyc
 *.pyo
