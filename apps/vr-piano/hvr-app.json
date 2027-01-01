@@ -1,0 +1,7 @@
+{
+  "slug": "vr-piano",
+  "displayName": "HVR 空间钢琴",
+  "namespace": "HvrApps.VrPiano",
+  "assembly": "HvrApps.VrPiano.Runtime",
+  "target": "Huawei VR Glass (PCVR / Windows x64 / OpenXR 3DoF+6DoF)"
+}
