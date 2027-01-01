@@ -171,7 +171,8 @@ namespace HvrApps.VrHome.Driver
 
         public bool HasFreshTelemetry { get; private set; }
         public DateTime LastTelemetryUtc { get; private set; }
-        private DateTime _lastOpticsWriteUtc;
+        private ulong _lastHidStamp;
+        private ulong _lastOpticsStamp;
 
         public HvrNativeDriverBridge(
             string customWorkspaceRoot = null,
@@ -219,53 +220,57 @@ namespace HvrApps.VrHome.Driver
 
         public void LoadConfigs()
         {
-            if (HvrRuntimeConfigStore.TryReadEffectiveJson(HidTemplatePath, HidConfigPath, out string hidJson))
+            lock (HvrRuntimeConfigStore.SyncRoot)
+            {
+                ReloadHidIfChangedOnDisk(force: true);
+                ReloadOpticsIfChangedOnDisk(force: true);
+            }
+        }
+
+        public void ReloadHidIfChangedOnDisk(bool force = false)
+        {
+            if (string.IsNullOrEmpty(HidConfigPath)) return;
+            lock (HvrRuntimeConfigStore.SyncRoot)
             {
                 try
                 {
-                    var parsed = JsonUtility.FromJson<HvrHidProtocolConfig>(hidJson);
-                    if (parsed != null) HidConfig = parsed;
+                    ulong stamp = HvrRuntimeConfigStore.GetEffectiveConfigStamp(HidTemplatePath, HidConfigPath);
+                    if (!force && (stamp == 0UL || stamp == _lastHidStamp))
+                    {
+                        return;
+                    }
+                    if (HvrRuntimeConfigStore.TryReadEffectiveJson(HidTemplatePath, HidConfigPath, out string hidJson) &&
+                        !string.IsNullOrWhiteSpace(hidJson))
+                    {
+                        var parsed = JsonUtility.FromJson<HvrHidProtocolConfig>(hidJson);
+                        if (parsed != null)
+                        {
+                            bool keepReclined = OpticsConfig != null ? OpticsConfig.reclined_mode : parsed.reclined_mode;
+                            HidConfig = parsed;
+                            HidConfig.reclined_mode = keepReclined;
+                            _lastHidStamp = stamp;
+                        }
+                    }
                 }
                 catch (Exception ex)
                 {
                     Debug.LogWarning($"[HvrDriverBridge] 解析 HID 配置失败：{ex.Message}");
                 }
             }
+        }
 
-            if (HvrRuntimeConfigStore.TryReadEffectiveJson(OpticsTemplatePath, OpticsConfigPath, out string opticsJson))
+        public void ReloadOpticsIfChangedOnDisk(bool force = false)
+        {
+            if (string.IsNullOrEmpty(OpticsConfigPath)) return;
+            lock (HvrRuntimeConfigStore.SyncRoot)
             {
                 try
                 {
-                    _lastOpticsWriteUtc = HvrRuntimeConfigStore.GetEffectiveLastWriteUtc(OpticsTemplatePath, OpticsConfigPath);
-                    var parsed = JsonUtility.FromJson<HvrOpticsProfileConfig>(opticsJson);
-                    if (parsed != null)
+                    ulong stamp = HvrRuntimeConfigStore.GetEffectiveConfigStamp(OpticsTemplatePath, OpticsConfigPath);
+                    if (!force && (stamp == 0UL || stamp == _lastOpticsStamp))
                     {
-                        OpticsConfig = parsed;
-                        HidConfig.reclined_mode = OpticsConfig.reclined_mode;
-                        HvrPassthroughRuntimeBridge.SetReclinedMode(OpticsConfig.reclined_mode, false);
-                        HvrPassthroughRuntimeBridge.SetDiopterPrescription(
-                            OpticsConfig.left_diopter_deg,
-                            OpticsConfig.right_diopter_deg,
-                            OpticsConfig.auto_diopter_balance,
-                            false);
+                        return;
                     }
-                }
-                catch (Exception ex)
-                {
-                    Debug.LogWarning($"[HvrDriverBridge] 解析光学配置失败：{ex.Message}");
-                }
-            }
-        }
-
-        public void ReloadOpticsIfChangedOnDisk()
-        {
-            if (string.IsNullOrEmpty(OpticsConfigPath)) return;
-            try
-            {
-                DateTime mt = HvrRuntimeConfigStore.GetEffectiveLastWriteUtc(OpticsTemplatePath, OpticsConfigPath);
-                if (mt != DateTime.MinValue && mt != _lastOpticsWriteUtc)
-                {
-                    _lastOpticsWriteUtc = mt;
                     if (HvrRuntimeConfigStore.TryReadEffectiveJson(OpticsTemplatePath, OpticsConfigPath, out string opticsJson) &&
                         !string.IsNullOrWhiteSpace(opticsJson))
                     {
@@ -274,14 +279,21 @@ namespace HvrApps.VrHome.Driver
                         {
                             OpticsConfig = parsed;
                             HidConfig.reclined_mode = OpticsConfig.reclined_mode;
+                            _lastOpticsStamp = stamp;
+                            HvrPassthroughRuntimeBridge.SetReclinedMode(OpticsConfig.reclined_mode, false);
+                            HvrPassthroughRuntimeBridge.SetDiopterPrescription(
+                                OpticsConfig.left_diopter_deg,
+                                OpticsConfig.right_diopter_deg,
+                                OpticsConfig.auto_diopter_balance,
+                                false);
                         }
                     }
                 }
-            }
-            catch (Exception ex)
-            {
-                HvrRuntimeConfigStore.LogWarningRateLimited("reload_opt:" + OpticsConfigPath,
-                    $"[HvrDriverBridge] 热同步磁盘光学配置异常：{ex.Message}");
+                catch (Exception ex)
+                {
+                    HvrRuntimeConfigStore.LogWarningRateLimited("reload_opt:" + OpticsConfigPath,
+                        $"[HvrDriverBridge] 热同步磁盘光学配置异常：{ex.Message}");
+                }
             }
         }
 
@@ -319,7 +331,12 @@ namespace HvrApps.VrHome.Driver
         public bool SaveHidConfig()
         {
             string json = JsonUtility.ToJson(HidConfig, true);
-            return HvrRuntimeConfigStore.SaveTypedJsonMergedAtomic(HidTemplatePath, HidConfigPath, json);
+            bool ok = HvrRuntimeConfigStore.SaveTypedJsonMergedAtomic(HidTemplatePath, HidConfigPath, json);
+            if (ok)
+            {
+                _lastHidStamp = HvrRuntimeConfigStore.GetEffectiveConfigStamp(HidTemplatePath, HidConfigPath);
+            }
+            return ok;
         }
 
         public bool SaveOpticsConfig()
@@ -328,7 +345,7 @@ namespace HvrApps.VrHome.Driver
             bool ok = HvrRuntimeConfigStore.SaveTypedJsonMergedAtomic(OpticsTemplatePath, OpticsConfigPath, json);
             if (ok)
             {
-                _lastOpticsWriteUtc = HvrRuntimeConfigStore.GetEffectiveLastWriteUtc(OpticsTemplatePath, OpticsConfigPath);
+                _lastOpticsStamp = HvrRuntimeConfigStore.GetEffectiveConfigStamp(OpticsTemplatePath, OpticsConfigPath);
             }
             return ok;
         }
@@ -337,7 +354,7 @@ namespace HvrApps.VrHome.Driver
         {
             lock (HvrRuntimeConfigStore.SyncRoot)
             {
-                LoadConfigs();
+                ReloadHidIfChangedOnDisk();
                 HidConfig.recenter_nonce += 1;
                 return SaveHidConfig();
             }
@@ -347,7 +364,7 @@ namespace HvrApps.VrHome.Driver
         {
             lock (HvrRuntimeConfigStore.SyncRoot)
             {
-                LoadConfigs();
+                ReloadHidIfChangedOnDisk();
                 HidConfig.enable_stereo_vio_6dof = enabled;
                 return SaveHidConfig();
             }
@@ -357,7 +374,7 @@ namespace HvrApps.VrHome.Driver
         {
             lock (HvrRuntimeConfigStore.SyncRoot)
             {
-                LoadConfigs();
+                ReloadHidIfChangedOnDisk();
                 HidConfig.mount_pitch_offset_deg = Mathf.Clamp(pitchDeg, -25f, 25f);
                 HidConfig.mount_roll_offset_deg = Mathf.Clamp(rollDeg, -15f, 15f);
                 return SaveHidConfig();
@@ -368,7 +385,7 @@ namespace HvrApps.VrHome.Driver
         {
             lock (HvrRuntimeConfigStore.SyncRoot)
             {
-                LoadConfigs();
+                ReloadOpticsIfChangedOnDisk();
                 float k1 = Mathf.Clamp(k1Green, 0f, 0.18f);
                 OpticsConfig.distortion_enabled = enabled;
                 OpticsConfig.k1_green = k1;
@@ -382,7 +399,7 @@ namespace HvrApps.VrHome.Driver
         {
             lock (HvrRuntimeConfigStore.SyncRoot)
             {
-                LoadConfigs();
+                ReloadOpticsIfChangedOnDisk();
                 OpticsConfig.lens_center_offset_x = Mathf.Clamp(offsetX, -0.15f, 0.15f);
                 OpticsConfig.lens_center_offset_y = Mathf.Clamp(offsetY, -0.15f, 0.15f);
                 return SaveOpticsConfig();
@@ -393,7 +410,7 @@ namespace HvrApps.VrHome.Driver
         {
             lock (HvrRuntimeConfigStore.SyncRoot)
             {
-                LoadConfigs();
+                ReloadOpticsIfChangedOnDisk();
                 OpticsConfig.ipd_meters = Mathf.Clamp(ipdMm, 54f, 74f) * 0.001f;
                 return SaveOpticsConfig();
             }
@@ -403,7 +420,7 @@ namespace HvrApps.VrHome.Driver
         {
             lock (HvrRuntimeConfigStore.SyncRoot)
             {
-                LoadConfigs();
+                ReloadOpticsIfChangedOnDisk();
                 OpticsConfig.brightness = Mathf.Clamp(brightness, 0.70f, 1.60f);
                 OpticsConfig.sharpness = Mathf.Clamp01(sharpness);
                 if (contrast > 0f) OpticsConfig.contrast = Mathf.Clamp(contrast, 0.80f, 1.35f);
@@ -416,7 +433,7 @@ namespace HvrApps.VrHome.Driver
         {
             lock (HvrRuntimeConfigStore.SyncRoot)
             {
-                LoadConfigs();
+                ReloadOpticsIfChangedOnDisk();
                 OpticsConfig.passthrough_mode = Mathf.Clamp((int)mode, 0, 2);
                 if (optionalTint >= 0)
                 {
@@ -430,7 +447,7 @@ namespace HvrApps.VrHome.Driver
         {
             lock (HvrRuntimeConfigStore.SyncRoot)
             {
-                LoadConfigs();
+                ReloadOpticsIfChangedOnDisk();
                 if (opacity > 0f)
                 {
                     float normOp = opacity > 1.5f ? (opacity / 100f) : opacity;
@@ -460,7 +477,7 @@ namespace HvrApps.VrHome.Driver
         {
             lock (HvrRuntimeConfigStore.SyncRoot)
             {
-                LoadConfigs();
+                ReloadOpticsIfChangedOnDisk();
                 HidConfig.reclined_mode = reclined;
                 OpticsConfig.reclined_mode = reclined;
                 HvrPassthroughRuntimeBridge.SetReclinedMode(reclined, false);
@@ -472,7 +489,7 @@ namespace HvrApps.VrHome.Driver
         {
             lock (HvrRuntimeConfigStore.SyncRoot)
             {
-                LoadConfigs();
+                ReloadOpticsIfChangedOnDisk();
                 OpticsConfig.left_diopter_deg = Mathf.Round(Mathf.Clamp(leftDeg, 0f, 700f));
                 OpticsConfig.right_diopter_deg = Mathf.Round(Mathf.Clamp(rightDeg, 0f, 700f));
                 OpticsConfig.auto_diopter_balance = autoBalance;
@@ -489,7 +506,8 @@ namespace HvrApps.VrHome.Driver
         {
             lock (HvrRuntimeConfigStore.SyncRoot)
             {
-                LoadConfigs();
+                ReloadHidIfChangedOnDisk();
+                ReloadOpticsIfChangedOnDisk();
                 HidConfig.cv10_pid = 4222;
                 HidConfig.mount_pitch_offset_deg = 11.0f;
                 HidConfig.mount_roll_offset_deg = 0.0f;
