@@ -8,6 +8,7 @@
 - `playback-controls-speed`：播放/暂停、快进/快退、音量/静音、0.25×–3.0× 倍速与跳过片头。
 - `srt-subtitle-overlay`：自动匹配同目录 `.srt` 字幕（含 UTF-8 / BOM / 双语文本）并渲染于立体舒适深度平面。
 - `pure-cinema-hud-hide`：一键隐藏播控胶囊与底部 Dock，进入零 UI 干扰的纯黑巨幕观影。
+- `shared-player-package`：核心播放、投影、字幕、单片记忆与播控逻辑已抽离至共享包 `packages/com.hvrglass.player/`，同时支持 `vr-home` 同进程原地热切与 `builds\vr-player\vr-player.exe` 独立薄壳启动（共享同一份 `vr-player-memory.json` 观看记忆）。
 
 ## 用户怎么用
 - **键盘快捷键（`vr-player`）**：
@@ -35,4 +36,4 @@
 ## 坑点
 - 打开二级完整设置或 4 步双目标定向导时，底部播控栏会自动柔和淡出以避免两层玻璃文字重叠透字；关闭抽屉后播控栏自动恢复。
 
-相关代码：`apps/vr-player/Assets/_App/Scripts/AppController.cs`（及 `.Playback.cs` / `.Voice.cs` / `.AiAgent.cs` / `.ControlCenter.cs`）、`native/hvr-video-decoder/src/hvr_dxva_player.cpp`、`apps/vr-player/Assets/_App/Scripts/Playback/VrDxvaVideoBackend.cs`、`VrHybridVideoBackend.cs`、`UI/VrPlayerControlBar.cs`、`Media/VrSubtitleEngine.cs`
+相关代码：`packages/com.hvrglass.player/Runtime/Session/HvrCinemaPlayerController.cs`（及 `.Playback.cs` / `.Voice.cs` / `.AiAgent.cs` / `.ControlCenter.cs`）、`apps/vr-player/Assets/_App/Scripts/AppController.cs`（薄壳入口）、`native/hvr-video-decoder/src/hvr_dxva_player.cpp`、`packages/com.hvrglass.player/Runtime/Playback/VrDxvaVideoBackend.cs`、`VrHybridVideoBackend.cs`、`UI/VrPlayerControlBar.cs`（及 `.Layout.cs`）、`Media/VrSubtitleEngine.cs`

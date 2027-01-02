@@ -9,17 +9,18 @@
 - `five-category-settings`：二级 5 分类设置面板（显示与舒适 / 屏幕与空间 / 3D 与立体 / 语音与 AI / 硬件与标定），支持左侧分类滑动指示器、平滑手风琴折叠「高级微调」与惯性拖拽滚动。
 - `spatial-glass-optics`：共享暗色磨砂玻璃着色器与影院穹顶（指针局部聚焦描边、点击命中点波纹扩散、语音/AI 聆听与思考态流转彩边、大厅低亮度暗夜极光光幕，熄灯即隐且严格防 Pancake 眩光）。
 - `virtual-soft-keyboard`：磨砂玻璃中文拼音候选 + 英文/数字符号虚拟软键盘，支持语音直填、鼠标、遥控器与双手柄双光束输入。
-- `app-handoff`：通过接力文件与 `hvr-shell-host.ps1` 在 `vr-home` 与 `vr-player`（及 `apps/*` 其它子应用）间无缝切换并携带片源路径。
+- `embedded-3d-cinema`：同进程原地热切 3D 影院模式（基于 `com.hvrglass.player` + `VrHomeEmbeddedCinemaHost`），通过 ~160ms 空间微淡过渡切换，全程不退进程、不断开 OpenXR/6DoF/语音 WebSocket；从内置浏览器进入时后台静音保活 WebView2，退出影院立即释放解码器并秒回原网页或空间主页。
+- `app-handoff`：通过 `VrHomeAppCatalog` 自动发现 `builds\<游戏名>\<游戏名>.exe` 与 `builds\vr-home-apps.json` 外部 OpenXR 游戏，离开前保存当前浏览视图/URL（`VrHomeSessionSnapshot`）并 60ms 短淡黑退出，由 `hvr-shell-host.ps1`（40ms 快速交接）注入 `XR_RUNTIME_JSON` 启动并在退出后自动返回恢复视图。
 
 ## 用户怎么用
 - **启动入口**：运行 `启动VR空间桌面.bat` 进入空间主页。
-- **底部 Dock 与主卡片**：点击主卡或底部 Dock 对应图标进入「影院（内置浏览器）」「3D（拉起 `vr-player`）」「电脑（曲面桌面屏）」或打开「控制」浮岛。
+- **底部 Dock 与主卡片**：点击主卡或底部 Dock 对应图标进入「影院（内置浏览器）」「3D（同进程热切 3D 影院）」「电脑（曲面桌面屏）」或打开「控制」浮岛。
 - **主页快捷键（`vr-home`）**：
   - **鼠标中键短按（< 0.42s）**：统一显隐空间 UI / Dock；
-  - `Home`：从浏览器/电脑屏一键回到空间主页大厅；
+  - `Home`：从浏览器/电脑屏/同进程 3D 影院一键返回；
   - `Esc`：按优先级依次关闭：AI 语音播报 → 选片器 → 控制中心 → 浏览器/电脑屏 → 退出桌面；
-  - `1`：启动 `vr-player` 3D 播放器；`2`：进入内置影院浏览器；
-  - `O`：打开 VR 内选片器选片进播放器；`V`：读取剪贴板链接进播放器；
+  - `1`：原地热切进入同进程 3D 影院；`2`：进入内置影院浏览器；
+  - `O`：打开 VR 内选片器选片原地切入 3D 影院；`V`：读取剪贴板链接原地切入 3D 影院；
   - `C`：直达控制中心「硬件与标定」；`U`：切换平躺模式；`R`：重居中；`F5`：刷新应用与最近观看列表；`F12`：诊断 HUD。
 
 ## 怎么验证
@@ -37,4 +38,4 @@
 - 当内置网页输入框或软键盘处于文本输入焦点时（`SuppressKeyboardSelect = true`），字母/空格/回车键会交给输入法打字，此时不要误以为单键快捷键失灵（`Home` / `Esc` 仍可随时退回）。
 - `BuildVrHomeBatchMode` 与冒烟自测默认通过 `EnsureVrHomeMainScene()` 幂等复用磁盘已有 `VrHomeMain.unity`；若需在编辑器内强制从代码重新生成主场景资产，请点击顶部菜单 `HVR Glass -> VR 空间桌面 -> 1. 一键生成 VR 空间桌面主场景 (VrHomeMain.unity)`。
 
-相关代码：`apps/vr-home/Assets/_App/Scripts/AppController.cs`（及 `.ControlCenter.cs` / `.Voice.cs` / `.AiAgent.cs`）、`Editor/VrHomeSceneCreator.cs`、`UI/VrHomeDashboardPanel.cs`、`packages/com.hvrglass.ui/Runtime/Resources/Shaders/HvrSpatialGlassUI.shader`、`HvrAmbientCinemaDome.shader`、`Controls/HvrSlidingPillIndicator.cs`、`Controls/HvrStaggeredRevealGroup.cs`、`Controls/HvrSpatialButton.cs`、`Controls/HvrGlassScrollView.cs`、`Controls/HvrGlassDisclosureGroup.cs`、`System/HvrUnifiedSystemDock.cs`、`HvrControlCenterPanel.cs`、`HvrSpatialVirtualKeyboard.cs`
+相关代码：`apps/vr-home/Assets/_App/Scripts/AppController.cs`（及 `.ControlCenter.cs` / `.Voice.cs` / `.AiAgent.cs`）、`Cinema/VrHomeEmbeddedCinemaHost.cs`、`Cinema/VrSpatialTransitionFader.cs`、`Launcher/VrHomeSessionSnapshot.cs`、`Editor/VrHomeSceneCreator.cs`、`UI/VrHomeDashboardPanel.cs`、`packages/com.hvrglass.player/`、`packages/com.hvrglass.ui/Runtime/Resources/Shaders/HvrSpatialGlassUI.shader`、`HvrAmbientCinemaDome.shader`、`Controls/HvrSlidingPillIndicator.cs`、`Controls/HvrStaggeredRevealGroup.cs`、`Controls/HvrSpatialButton.cs`、`Controls/HvrGlassScrollView.cs`、`Controls/HvrGlassDisclosureGroup.cs`、`System/HvrUnifiedSystemDock.cs`、`HvrControlCenterPanel.cs`、`HvrSpatialVirtualKeyboard.cs`
