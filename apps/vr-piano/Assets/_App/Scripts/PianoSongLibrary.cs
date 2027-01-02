@@ -43,13 +43,14 @@ namespace HvrApps.VrPiano
     }
 
     /// <summary>
-    /// 内置 5 首经典可弹曲谱（所有音符严格落在 C4..C6 两八度范围内，直接对应机械键盘）。
+    /// 内置 6 首经典可弹曲谱（所有音符严格落在 C4..B6 三八度范围内，直接对应三排白键 Z-M / A-J / Q-U）。
     /// </summary>
     public static class PianoSongLibrary
     {
-        // MIDI 常量速查
+        // MIDI 常量速查（C4..B6 三八度）
         private const int C4 = 60, D4 = 62, E4 = 64, F4 = 65, G4 = 67, A4 = 69, B4 = 71;
-        private const int C5 = 72, D5 = 74, E5 = 76, F5 = 77, G5 = 79, A5 = 81, B5 = 83, C6 = 84;
+        private const int C5 = 72, D5 = 74, E5 = 76, F5 = 77, G5 = 79, A5 = 81, B5 = 83;
+        private const int C6 = 84, D6 = 86, E6 = 88, F6 = 89, G6 = 91, A6 = 93, B6 = 95;
         private const int Gs4 = 68, Bb4 = 70, Fs5 = 78;
 
         private static List<PianoSong> _cachedSongs;
@@ -59,6 +60,7 @@ namespace HvrApps.VrPiano
             if (_cachedSongs != null) return _cachedSongs;
             _cachedSongs = new List<PianoSong>
             {
+                BuildQiFengLe(),
                 BuildTwinkleStar(),
                 BuildOdeToJoy(),
                 BuildCanonInC(),
@@ -66,6 +68,98 @@ namespace HvrApps.VrPiano
                 BuildMariageDAmour()
             };
             return _cachedSongs;
+        }
+
+        private static PianoSong BuildQiFengLe()
+        {
+            // 《起风了》(C 调纯白键三八度编配：低音 Z-M 和声 + 主歌/预副歌 A-J + 副歌高潮 Q-U)
+            const float bpm = 112f;
+            float beat = 60f / bpm;
+            var notes = new List<PianoSongNote>(180);
+            float t = 1.6f;
+
+            void Add(int midi, float beats, int bass = 0)
+            {
+                notes.Add(new PianoSongNote(t, beats * beat * 0.88f, midi));
+                if (bass > 0)
+                {
+                    notes.Add(new PianoSongNote(t, beats * beat * 2.2f, bass));
+                }
+                t += beats * beat;
+            }
+
+            void Rest(float beats)
+            {
+                t += beats * beat;
+            }
+
+            // === 主歌 1：这一路上走走停停 / 顺着少年漂流的痕迹 ===
+            Add(D5, 0.5f, F4); Add(C5, 0.5f); Add(D5, 0.5f); Add(C5, 0.5f);
+            Add(D5, 0.5f, G4); Add(E5, 0.5f); Add(G5, 0.5f); Add(E5, 1.5f);
+
+            Add(D5, 0.5f, E4); Add(C5, 0.5f); Add(D5, 0.5f); Add(C5, 0.5f);
+            Add(D5, 0.5f, A4); Add(E5, 0.5f); Add(D5, 0.5f); Add(C5, 0.5f); Add(A4, 1.5f);
+            Rest(0.5f);
+
+            // 迈出车站的前一刻 / 竟有些犹豫
+            Add(D5, 0.5f, F4); Add(C5, 0.5f); Add(D5, 0.5f); Add(C5, 0.5f);
+            Add(D5, 0.5f, G4); Add(E5, 0.5f); Add(G5, 0.5f); Add(E5, 1.5f);
+
+            Add(D5, 0.5f, E4); Add(E5, 0.5f); Add(D5, 0.5f); Add(C5, 0.5f); Add(D5, 2.0f, A4);
+
+            // === 预副歌：从前初识这世间 / 万般流连 ===
+            Add(C5, 0.5f, F4); Add(D5, 0.5f); Add(E5, 0.5f); Add(C5, 0.5f);
+            Add(A5, 0.5f, G4); Add(G5, 0.5f); Add(A5, 1.5f);
+
+            Add(C5, 0.5f, E4); Add(B5, 0.5f); Add(A5, 0.5f); Add(B5, 0.5f);
+            Add(B5, 0.5f, A4); Add(A5, 0.5f); Add(B5, 0.5f); Add(E5, 1.5f);
+
+            // 也甘愿赴汤蹈火去走它一遍
+            Add(C6, 0.5f, F4); Add(D6, 0.5f); Add(C6, 0.5f); Add(B5, 0.5f); Add(A5, 0.5f);
+            Add(G5, 0.5f, G4); Add(A5, 0.5f); Add(G5, 0.5f); Add(A5, 0.5f);
+            Add(G5, 0.5f, E4); Add(A5, 0.5f); Add(G5, 0.5f); Add(D5, 0.5f); Add(G5, 0.5f); Add(E5, 1.5f, A4);
+
+            // 如今走过这世间 / 万般流连 / 措不及防闯入你的笑颜
+            Add(C5, 0.5f, F4); Add(D5, 0.5f); Add(E5, 0.5f); Add(C5, 0.5f);
+            Add(A5, 0.5f, G4); Add(G5, 0.5f); Add(A5, 1.5f);
+
+            Add(C5, 0.5f, E4); Add(B5, 0.5f); Add(A5, 0.5f); Add(B5, 0.5f);
+            Add(B5, 0.5f, A4); Add(A5, 0.5f); Add(B5, 0.5f); Add(E5, 1.0f);
+
+            Add(C6, 0.5f, F4); Add(D6, 0.5f); Add(C6, 0.5f); Add(B5, 0.5f); Add(A5, 0.5f);
+            Add(G5, 0.5f, G4); Add(A5, 0.5f); Add(E6, 0.5f); Add(E6, 0.5f);
+            Add(G5, 0.5f); Add(A5, 0.5f); Add(E6, 0.5f); Add(E6, 0.5f);
+            Add(G5, 0.5f, G4); Add(A5, 0.5f); Add(A5, 1.5f);
+
+            // === 副歌高潮：我曾难自拔于世界之大 / 也沉溺于其中梦话 ===
+            Add(C6, 0.5f, F4); Add(D6, 0.5f); Add(E6, 0.5f);
+            Add(A6, 0.5f, F4); Add(G6, 0.5f); Add(A6, 0.5f); Add(G6, 0.5f);
+            Add(A6, 0.5f, G4); Add(G6, 0.5f); Add(D6, 1.5f);
+
+            Add(E6, 0.5f, E4); Add(A6, 0.5f); Add(G6, 0.5f); Add(A6, 0.5f);
+            Add(G6, 0.5f, A4); Add(A6, 0.5f); Add(G6, 0.5f); Add(E6, 1.5f);
+
+            // 不得真假 / 不做挣扎 / 不惧笑话
+            Add(D6, 0.5f, F4); Add(C6, 0.5f); Add(A5, 0.5f); Add(C6, 1.0f);
+            Add(C6, 0.5f, G4); Add(D6, 0.5f); Add(C6, 0.5f); Add(A5, 0.5f);
+            Add(C6, 0.5f, C4); Add(E6, 0.5f); Add(F6, 0.5f); Add(E6, 0.5f); Add(D6, 0.5f); Add(D6, 1.5f, G4);
+
+            // 我曾将青春翻涌成她 / 也曾指尖弹出盛夏
+            Add(C6, 0.5f, F4); Add(D6, 0.5f); Add(E6, 0.5f);
+            Add(A6, 0.5f, F4); Add(G6, 0.5f); Add(A6, 0.5f); Add(G6, 0.5f);
+            Add(A6, 0.5f, G4); Add(G6, 0.5f); Add(D6, 1.5f);
+
+            Add(E6, 0.5f, E4); Add(A6, 0.5f); Add(G6, 0.5f); Add(A6, 0.5f);
+            Add(G6, 0.5f, A4); Add(A6, 0.5f); Add(G6, 1.5f);
+
+            // 心之所动 / 且就随缘去吧 / 逆着光行走 任风吹雨打
+            Add(E6, 0.5f, F4); Add(D6, 0.5f); Add(C6, 0.5f); Add(A5, 0.5f);
+            Add(E6, 0.5f, G4); Add(D6, 0.5f); Add(C6, 0.5f); Add(A5, 0.5f); Add(C6, 0.5f); Add(C6, 1.5f, C4);
+
+            Add(A5, 0.5f, F4); Add(E6, 0.5f); Add(D6, 0.5f); Add(C6, 0.5f); Add(A5, 0.5f);
+            Add(E6, 0.5f, G4); Add(D6, 0.5f); Add(C6, 0.5f); Add(A5, 0.5f); Add(C6, 0.5f); Add(C6, 2.5f, C4);
+
+            return new PianoSong("qifengle", "起风了 (主歌+副歌 C调)", "★★☆ 热门", bpm, notes);
         }
 
         private static PianoSong BuildTwinkleStar()

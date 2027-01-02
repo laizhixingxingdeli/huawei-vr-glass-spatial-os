@@ -63,7 +63,8 @@ namespace HvrApps.VrPiano.Editor
         private static void TestSongLibraryRange()
         {
             IReadOnlyList<PianoSong> songs = PianoSongLibrary.GetAllSongs();
-            AssertTrue(songs.Count >= 5, $"Song library contains {songs.Count} built-in songs");
+            AssertTrue(songs.Count >= 6, $"Song library contains {songs.Count} built-in songs");
+            AssertTrue(songs[0].Id == "qifengle", "Default song #0 is Qi Feng Le (qifengle)");
 
             bool allPlayable = true;
             for (int i = 0; i < songs.Count; i++)
@@ -81,7 +82,7 @@ namespace HvrApps.VrPiano.Editor
                 }
             }
 
-            AssertTrue(allPlayable, "All built-in song notes lie within playable C4..C6 keyboard range");
+            AssertTrue(allPlayable, "All built-in song notes lie within playable C4..B6 keyboard range");
         }
 
         private static void TestRuntimeAssemblyAndSynth()
