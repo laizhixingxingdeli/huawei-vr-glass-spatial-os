@@ -7,7 +7,7 @@
 
 ## 🚧 正在做
 
-- [ ] 全硬件能力拉满：Par-CG012 真实 KB4 双目畸变与板载校准、30ms 相机-IMU 时延对齐、双手柄 16-LED 刚体 6DoF PnP + ESKF 融合、头显 VIO 6DoF 升级、CV10 9 轴磁力计锁偏航、机身按键(1092)与可配置手柄震动及状态提示（分支 `feat/full-hardware-utilization`）
+- （当前无进行中任务）
 
 ## 📋 下一步
 
@@ -29,6 +29,7 @@
 
 ### 未发布（`main`，v0.1.0 之后）
 
+- 运行时与控制中心：全硬件能力拉满——接入 Par-CG012 双目独立 Kannala-Brandt KB4 鱼眼标定（含右目非单调曲线自愈）、出厂 IMU 线性补偿、板载 Flash 指纹查询（`Cmd 0x2A`）与 1000Hz `PoseRingBuffer` 精确时延对齐（头显 `-29.865ms` / 手柄 `-32.0ms`）；升级双手柄 16-LED 刚体直接 2D 重投影 SE(3) PnP（双目 + 单目外翼）与 12 状态 ESKF；启用头显 1000Hz 线加速度预积分、CV10 裸镜 9 轴磁力计 PI 锁偏航与镜腿硬件按键（组合键/长按重居中）；控制中心新增手柄震动默认静音热开关与全硬件状态遥测（低电/PnP RMS/KB4+Flash）
 - 主页与工具：消除 `VrHomeMain.unity` 构建与冒烟自测时的无意义随机 `fileID` 重生变更（幂等复用已有主场景、内存校验一键建场逻辑、保护增量构建缓存，并在 `git worktree` 副工作树构建时跳过覆写桌面快捷方式）
 - 架构与稳定性加固：运行时光学/HID 配置改为「只读默认模板 + 稀疏 `*.local.json` 本地覆盖层」（跨进程共享读锁、组合哈希戳按需热同步、隔离个人瞳距/平躺设置）；修复 OpenXR 多实例日志引用计数、宽字符路径与 `xrDestroyAction` 悬垂绑定；将 C++ 运行时/合成器、C# 双应用 `AppController` 与语音服务全部拆分为 `<800` 行子模块，并将 Python 语音守护进程与全双工引擎独立至 `services/hvr-voice/`（补齐 `requirements.txt` 与 `tools/` 兼容入口）
 - 工具与自验：新增跨应用状态上报 `HvrAppStateReporter`、扩展 `tools/doctor.ps1` 旧构建/硬件体检、新增 `tools/hvr-ctl.ps1` 自动化驱动工具与 `.agents/skills/verify-hvr/SKILL.md` 验证技能
