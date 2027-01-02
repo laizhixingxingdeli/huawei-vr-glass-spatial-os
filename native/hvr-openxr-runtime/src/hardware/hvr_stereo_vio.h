@@ -2,6 +2,7 @@
 
 #include "../../include/hvr_driver_abi.h"
 #include "../core/hvr_math.h"
+#include "hvr_factory_calibration.h"
 
 #include <atomic>
 #include <cstdint>
@@ -60,6 +61,7 @@ public:
     StereoVioTracker();
 
     void Configure(const StereoVioCalibration& calib);
+    void ConfigureRig(const StereoRigCalibration& rig);
     void SetEnabled(bool enabled);
     bool IsEnabled() const { return enabled_.load(); }
     void Reset();
@@ -91,6 +93,7 @@ public:
         return ProjectPointScaled(pt_cam_xr, out_u, out_v, 1.0f);
     }
     HvrVec3 UnprojectPixelScaled(float u, float v, float res_scale) const;
+    HvrVec3 UnprojectRightPixelScaled(float u, float v, float res_scale) const;
     bool ProjectPointScaled(const HvrVec3& pt_cam_xr, float& out_u, float& out_v, float res_scale) const;
 
 private:
@@ -138,6 +141,8 @@ private:
     uint32_t CountBrightIrBlobsAvx2(const uint8_t* raw_frame, uint32_t stride_bytes, uint32_t height) const;
 
     StereoVioCalibration calib_{};
+    bool has_kb4_rig_ = false;
+    StereoRigCalibration rig_{};
     std::atomic<bool> enabled_{true};
 
     mutable std::mutex mutex_;

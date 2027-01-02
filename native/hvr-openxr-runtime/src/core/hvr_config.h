@@ -112,6 +112,12 @@ struct HvrHidProtocolConfig {
     bool reclined_mode = false;
     int recenter_nonce = 0;
 
+    // Full-hardware utilization controls (hot-reloaded via *.local.json)
+    bool enable_controller_haptics = false; // Default muted per user preference; toggleable in VR Settings
+    float haptics_intensity_scale = 0.65f;  // [0.10 .. 1.00]
+    bool enable_cv10_mag_yaw_lock = true;   // 9-axis magnetometer yaw lock on CV10 bare-glasses (12D1:107E)
+    bool enable_controller_pnp_eskf = true; // 16-LED rigid-body 6DoF PnP + ESKF orientation/yaw fusion
+
     float madgwick_beta = 0.018f;
     bool auto_gyro_bias_calibration = true;
     bool enable_opentrack_udp = true;

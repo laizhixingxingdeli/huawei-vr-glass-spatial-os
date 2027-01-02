@@ -7,7 +7,7 @@
 
 ## 🚧 正在做
 
-- （当前无进行中任务）
+- [ ] 全硬件能力拉满：Par-CG012 真实 KB4 双目畸变与板载校准、30ms 相机-IMU 时延对齐、双手柄 16-LED 刚体 6DoF PnP + ESKF 融合、头显 VIO 6DoF 升级、CV10 9 轴磁力计锁偏航、机身按键(1092)与可配置手柄震动及状态提示（分支 `feat/full-hardware-utilization`）
 
 ## 📋 下一步
 

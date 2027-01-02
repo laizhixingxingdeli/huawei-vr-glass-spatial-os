@@ -48,7 +48,19 @@ namespace HvrApps.VrHome.Driver
         public int ctrl_right_battery;
         public int ctrl_left_ir_leds;
         public int ctrl_right_ir_leds;
+        public bool ctrl_left_low_battery;
+        public bool ctrl_right_low_battery;
+        public float ctrl_left_pnp_rms_px;
+        public float ctrl_right_pnp_rms_px;
+        public bool ctrl_haptics_enabled;
         public long ctrl_haptics_sent;
+        public bool mag_yaw_locked;
+        public int mag_accuracy;
+        public string calib_source = "default";
+        public string calib_hash = string.Empty;
+        public bool cv10_btn_connected;
+        public string cv10_last_button = string.Empty;
+        public long cv10_button_events;
     }
 
     [Serializable]
@@ -75,6 +87,10 @@ namespace HvrApps.VrHome.Driver
         public float mount_pitch_offset_deg = 11.0f;
         public float mount_roll_offset_deg = 0.0f;
         public bool enable_stereo_vio_6dof = true;
+        public bool enable_controller_haptics = false;
+        public float haptics_intensity_scale = 0.65f;
+        public bool enable_cv10_mag_yaw_lock = true;
+        public bool enable_controller_pnp_eskf = true;
         public bool reclined_mode = false;
         public int recenter_nonce = 0;
         public float madgwick_beta = 0.018f;
@@ -370,6 +386,16 @@ namespace HvrApps.VrHome.Driver
             }
         }
 
+        public bool SetControllerHapticsEnabled(bool enabled)
+        {
+            lock (HvrRuntimeConfigStore.SyncRoot)
+            {
+                ReloadHidIfChangedOnDisk();
+                HidConfig.enable_controller_haptics = enabled;
+                return SaveHidConfig();
+            }
+        }
+
         public bool SetMountOffsets(float pitchDeg, float rollDeg)
         {
             lock (HvrRuntimeConfigStore.SyncRoot)
@@ -512,6 +538,10 @@ namespace HvrApps.VrHome.Driver
                 HidConfig.mount_pitch_offset_deg = 11.0f;
                 HidConfig.mount_roll_offset_deg = 0.0f;
                 HidConfig.enable_stereo_vio_6dof = true;
+                HidConfig.enable_controller_haptics = false;
+                HidConfig.haptics_intensity_scale = 0.65f;
+                HidConfig.enable_cv10_mag_yaw_lock = true;
+                HidConfig.enable_controller_pnp_eskf = true;
                 HidConfig.reclined_mode = false;
                 HidConfig.recenter_nonce += 1;
 
@@ -571,7 +601,9 @@ namespace HvrApps.VrHome.Driver
 
             if (Telemetry.bare_glasses_mode)
             {
-                return "166g 裸镜内置 1kHz IMU 直连";
+                return Telemetry.mag_yaw_locked
+                    ? "166g 裸镜 9轴磁力计锁偏航"
+                    : "166g 裸镜内置 1kHz IMU 直连";
             }
 
             if (Telemetry.uvc_running && Telemetry.vio_enabled)
@@ -601,13 +633,51 @@ namespace HvrApps.VrHome.Driver
                 return "待机/未唤醒";
             }
 
-            string fmtHand(string tag, bool conn, bool opt6, int bat, int leds)
+            string fmtHand(string tag, bool conn, bool opt6, int bat, bool lowBat, int leds, float rmsPx)
             {
                 if (!conn) return $"{tag}:关";
-                return opt6 ? $"{tag}:{bat}%·6DoF({leds}LED)" : $"{tag}:{bat}%·3DoF";
+                string batTag = lowBat ? $"<color=#FF7878>{bat}%低电</color>" : $"{bat}%";
+                if (opt6)
+                {
+                    string rmsTag = rmsPx > 0.01f ? $"/{rmsPx:F1}px" : string.Empty;
+                    return $"{tag}:{batTag}·6DoF({leds}LED{rmsTag})";
+                }
+                return $"{tag}:{batTag}·3DoF";
             }
 
-            return $"{fmtHand("左", l, Telemetry.ctrl_left_6dof, Telemetry.ctrl_left_battery, Telemetry.ctrl_left_ir_leds)}  {fmtHand("右", r, Telemetry.ctrl_right_6dof, Telemetry.ctrl_right_battery, Telemetry.ctrl_right_ir_leds)}";
+            return $"{fmtHand("左", l, Telemetry.ctrl_left_6dof, Telemetry.ctrl_left_battery, Telemetry.ctrl_left_low_battery, Telemetry.ctrl_left_ir_leds, Telemetry.ctrl_left_pnp_rms_px)}  {fmtHand("右", r, Telemetry.ctrl_right_6dof, Telemetry.ctrl_right_battery, Telemetry.ctrl_right_low_battery, Telemetry.ctrl_right_ir_leds, Telemetry.ctrl_right_pnp_rms_px)}";
+        }
+
+        public string GetFriendlyHardwareExtraLabel()
+        {
+            if (!HasFreshTelemetry)
+            {
+                return string.Empty;
+            }
+
+            var sb = new StringBuilder(64);
+            if (!string.IsNullOrWhiteSpace(Telemetry.calib_hash))
+            {
+                sb.Append("KB4+Flash");
+            }
+            else if (!string.IsNullOrWhiteSpace(Telemetry.calib_source))
+            {
+                sb.Append("KB4");
+            }
+
+            if (Telemetry.bare_glasses_mode && Telemetry.mag_yaw_locked)
+            {
+                if (sb.Length > 0) sb.Append("·");
+                sb.Append("9轴锁偏航");
+            }
+
+            if (Telemetry.cv10_btn_connected)
+            {
+                if (sb.Length > 0) sb.Append("·");
+                sb.Append("机身键在线");
+            }
+
+            return sb.ToString();
         }
 
         private static bool TryReadSharedText(string path, out string content)

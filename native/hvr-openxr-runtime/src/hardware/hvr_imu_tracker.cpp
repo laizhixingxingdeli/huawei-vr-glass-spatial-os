@@ -286,9 +286,31 @@ bool HvrHeadsetTracker::Start(const HvrHidProtocolConfig& hid_cfg, float standin
     ahrs_.Reset();
     ahrs_.SetBeta(cfg_.madgwick_beta);
     ahrs_.SetAutoBiasEnabled(cfg_.auto_gyro_bias_calibration);
+
+    // Load real factory KB4 stereo fisheye + camera-IMU delay + IMU compensation calibration
+    rig_calib_ = StereoRigCalibration::MakeParCg012Default();
+    std::string calib_path = ResolveConfigFile("HVR_CALIBRATION_JSON", "hvr_calibration_default.json");
+    if (!calib_path.empty()) {
+        rig_calib_.LoadFromJsonFile(calib_path);
+    }
+    {
+        std::lock_guard<std::mutex> cl(calib_meta_mutex_);
+        calib_source_label_ = rig_calib_.source;
+        calib_flash_hash_.clear();
+    }
+
+    head_pose_ring_.Reset();
     stereo_vio_.Reset();
+    stereo_vio_.ConfigureRig(rig_calib_);
     stereo_vio_.SetEnabled(cfg_.enable_stereo_vio_6dof);
+
     controller_tracker_.Reset();
+    controller_tracker_.ConfigureRig(rig_calib_);
+    controller_tracker_.SetHapticsConfig(cfg_.enable_controller_haptics, cfg_.haptics_intensity_scale);
+    controller_tracker_.SetPnpEskfEnabled(cfg_.enable_controller_pnp_eskf);
+
+    mag_yaw_locked_.store(false);
+    last_mag_accuracy_.store(0);
     last_recenter_nonce_ = cfg_.recenter_nonce;
 
     telemetry_path_ = Logger::GetEnvString("HVR_TELEMETRY_FILE");
@@ -322,6 +344,7 @@ bool HvrHeadsetTracker::Start(const HvrHidProtocolConfig& hid_cfg, float standin
     if (cfg_.enable_opentrack_udp && cfg_.opentrack_udp_port > 0) {
         udp_thread_ = std::thread(&HvrHeadsetTracker::UdpWorkerLoop, this);
     }
+    cv10_buttons_.Start(cfg_.usb_vid, [this]() { Recenter(); });
 
     HVR_LOG_INFO("Tracker", "Started tracker (VID=0x%04X CV10=0x%04X CG012=0x%04X, OpenTrackUDP=%d:%u)",
                  cfg_.usb_vid, cfg_.cv10_pid, cfg_.cg012_pid,
@@ -352,18 +375,29 @@ void HvrHeadsetTracker::StartCamera6DoF(bool force_for_passthrough) {
             slam_.PushStereoFrame(frame);
         }
         if (frame.left_data) {
-            HvrPose raw_head = PoseIdentity();
-            {
+            // Exact hardware Camera-to-IMU delay alignment via 1000Hz SLERP PoseRingBuffer (-29.865ms HMD / -32ms Ctrl)
+            const int64_t hmd_cam_ts = frame.timestamp_ns +
+                static_cast<int64_t>(static_cast<double>(rig_calib_.hmd_delay_cam_to_imu_sec) * 1e9);
+            const int64_t ctrl_cam_ts = frame.timestamp_ns +
+                static_cast<int64_t>(static_cast<double>(rig_calib_.ctrl_delay_cam_to_imu_sec) * 1e9);
+
+            HvrPose head_at_hmd_cam = PoseIdentity();
+            HvrPose head_at_ctrl_cam = PoseIdentity();
+            if (!head_pose_ring_.SampleAt(hmd_cam_ts, head_at_hmd_cam)) {
                 std::lock_guard<std::mutex> lock(pose_mutex_);
-                raw_head = latest_hid_pose_;
+                head_at_hmd_cam = latest_hid_pose_;
             }
+            if (!head_pose_ring_.SampleAt(ctrl_cam_ts, head_at_ctrl_cam)) {
+                head_at_ctrl_cam = head_at_hmd_cam;
+            }
+
             bool is_ir_frame = stereo_vio_.ProcessRawParCg012Frame(
                 frame.left_data, frame.width, frame.height, frame.stride_bytes,
-                frame.timestamp_ns, raw_head.orientation);
+                hmd_cam_ts, head_at_hmd_cam.orientation);
             if (is_ir_frame) {
                 controller_tracker_.ProcessIrStereoFrame(
                     frame.left_data, frame.width, frame.height, frame.stride_bytes,
-                    frame.timestamp_ns, raw_head);
+                    ctrl_cam_ts, head_at_ctrl_cam);
             }
         }
     });
@@ -376,11 +410,13 @@ void HvrHeadsetTracker::StopCamera6DoF() {
 
 void HvrHeadsetTracker::Stop() {
     running_.store(false);
+    cv10_buttons_.Stop();
     hid_.CancelPendingIo();
     if (hid_thread_.joinable()) hid_thread_.join();
     if (udp_thread_.joinable()) udp_thread_.join();
     hid_.Close();
     StopCamera6DoF();
+    head_pose_ring_.Reset();
     {
         std::lock_guard<std::mutex> sl(slam_mutex_);
         slam_.Unload();
@@ -441,6 +477,9 @@ bool HvrHeadsetTracker::TryOpenPreferredHid() {
                         uint8_t q28[64]{};
                         HvrControllerTracker::BuildStatusQueryReport(q28);
                         hid_.WriteReport(q28, sizeof(q28));
+                        uint8_t q2a[64]{};
+                        StereoRigCalibration::BuildFlashHashQueryReport(0, q2a);
+                        hid_.WriteReport(q2a, sizeof(q2a));
                     }
                 }
                 active_hid_pid_.store(pid);
@@ -565,15 +604,36 @@ void HvrHeadsetTracker::HidWorkerLoop() {
             }
             prev_ts_ns = imu_ts;
 
-            ahrs_.UpdateImu(
-                tel.imu.gyro_rad_s[0], tel.imu.gyro_rad_s[1], tel.imu.gyro_rad_s[2],
-                tel.imu.accel_m_s2[0], tel.imu.accel_m_s2[1], tel.imu.accel_m_s2[2],
-                dt);
+            const bool is_bare_cv10 = tel.is_bare_cv10_107e || bare_glasses_166g_mode_.load();
+
+            // Apply factory linear IMU compensation on Par-CG012 HMD IMU (scale/misalign/accel-bias)
+            float gx = tel.imu.gyro_rad_s[0], gy = tel.imu.gyro_rad_s[1], gz = tel.imu.gyro_rad_s[2];
+            float ax = tel.imu.accel_m_s2[0], ay = tel.imu.accel_m_s2[1], az = tel.imu.accel_m_s2[2];
+            if (!is_bare_cv10 && rig_calib_.hmd_imu.enabled) {
+                float g_arr[3] = {gx, gy, gz};
+                float a_arr[3] = {ax, ay, az};
+                rig_calib_.hmd_imu.ApplyGyro(g_arr);
+                rig_calib_.hmd_imu.ApplyAccel(a_arr);
+                gx = g_arr[0]; gy = g_arr[1]; gz = g_arr[2];
+                ax = a_arr[0]; ay = a_arr[1]; az = a_arr[2];
+            }
+
+            if (is_bare_cv10 && cfg_.enable_cv10_mag_yaw_lock) {
+                ahrs_.UpdateMarg(
+                    gx, gy, gz, ax, ay, az,
+                    tel.mag_ut[0], tel.mag_ut[1], tel.mag_ut[2],
+                    tel.mag_accuracy, dt);
+                mag_yaw_locked_.store(ahrs_.IsMagYawLocked());
+                last_mag_accuracy_.store(tel.mag_accuracy);
+            } else {
+                ahrs_.UpdateImu(gx, gy, gz, ax, ay, az, dt);
+                mag_yaw_locked_.store(false);
+                last_mag_accuracy_.store(0);
+            }
 
             // Physical mounting offset:
             // - Par-CG012 external brow clip (12D1:3A09) is tilted ~11.0 deg on CV10 brow;
             // - CV10 internal 166g bare-glasses mainboard IMU (12D1:107E) sits flat inside the frame (0.0 deg offset!).
-            const bool is_bare_cv10 = tel.is_bare_cv10_107e || bare_glasses_166g_mode_.load();
             const float eff_mount_pitch_deg = is_bare_cv10 ? 0.0f : cfg_.mount_pitch_offset_deg;
             const float eff_mount_roll_deg = is_bare_cv10 ? 0.0f : cfg_.mount_roll_offset_deg;
 
@@ -596,73 +656,85 @@ void HvrHeadsetTracker::HidWorkerLoop() {
             neck = Vec3Scale(neck, neck_scale);
 
             HvrVec3 bias = ahrs_.GetGyroBias();
-            HvrVec3 raw_omega{
-                tel.imu.gyro_rad_s[0] - bias.x,
-                tel.imu.gyro_rad_s[1] - bias.y,
-                tel.imu.gyro_rad_s[2] - bias.z
-            };
+            HvrVec3 raw_omega{gx - bias.x, gy - bias.y, gz - bias.z};
             raw_omega = QuatRotateVec3(QuatConjugate(q_mount), raw_omega);
             if (Vec3Length(raw_omega) < 0.010f) {
                 raw_omega = {0.0f, 0.0f, 0.0f};
+            }
+
+            // 1000Hz gravity-removed linear acceleration in world frame for low-latency VIO velocity preintegration
+            HvrVec3 a_world_lin = QuatRotateVec3(ahrs_.GetOrientation(), {ax, ay, az});
+            a_world_lin.y -= 9.80665f;
+            if (Vec3Length(a_world_lin) < 0.18f || Vec3Length(a_world_lin) > 15.0f) {
+                a_world_lin = {0.0f, 0.0f, 0.0f};
             }
 
             HvrVec3 vio_pos{0.0f, 0.0f, 0.0f};
             HvrVec3 vio_vel{0.0f, 0.0f, 0.0f};
             bool has_vio_6dof = (!is_bare_cv10) && stereo_vio_.GetPosition(vio_pos, vio_vel);
 
-            std::lock_guard<std::mutex> lock(pose_mutex_);
-            // Faster 1000Hz angular velocity response (ema=0.22 -> <3.5ms group delay for sharp photon prediction)
-            constexpr float ema = 0.22f;
-            latest_hid_pose_.angular_velocity = {
-                latest_hid_pose_.angular_velocity.x * (1.0f - ema) + raw_omega.x * ema,
-                latest_hid_pose_.angular_velocity.y * (1.0f - ema) + raw_omega.y * ema,
-                latest_hid_pose_.angular_velocity.z * (1.0f - ema) + raw_omega.z * ema
-            };
-            latest_hid_pose_.orientation = q;
-            if (has_vio_6dof) {
-                // 1-Euro Speed-Adaptive 1000Hz Filter:
-                // - Stationary / micro-motion: cutoff=1.8Hz (<0.2mm rock-solid stillness)
-                // - Dynamic head motion: cutoff scales up with velocity (beta=28.0) -> <6ms translation latency!
-                if (!filtered_vio_init_) {
-                    filtered_vio_pos_ = vio_pos;
-                    filtered_vio_dpos_ = {0.0f, 0.0f, 0.0f};
-                    filtered_vio_init_ = true;
-                } else {
-                    float a_d = OneEuroAlpha(dt, 12.0f);
-                    filtered_vio_dpos_ = {
-                        filtered_vio_dpos_.x + a_d * (vio_vel.x - filtered_vio_dpos_.x),
-                        filtered_vio_dpos_.y + a_d * (vio_vel.y - filtered_vio_dpos_.y),
-                        filtered_vio_dpos_.z + a_d * (vio_vel.z - filtered_vio_dpos_.z)
-                    };
-                    float speed = Vec3Length(filtered_vio_dpos_);
-                    float cutoff = 1.8f + 28.0f * speed;
-                    float a_p = OneEuroAlpha(dt, cutoff);
-                    filtered_vio_pos_ = {
-                        filtered_vio_pos_.x + a_p * (vio_pos.x - filtered_vio_pos_.x),
-                        filtered_vio_pos_.y + a_p * (vio_pos.y - filtered_vio_pos_.y),
-                        filtered_vio_pos_.z + a_p * (vio_pos.z - filtered_vio_pos_.z)
-                    };
-                }
-
-                latest_hid_pose_.position = {
-                    filtered_vio_pos_.x,
-                    standing_eye_height_m_ + filtered_vio_pos_.y,
-                    filtered_vio_pos_.z
+            HvrPose ring_sample = PoseIdentity();
+            {
+                std::lock_guard<std::mutex> lock(pose_mutex_);
+                // Faster 1000Hz angular velocity response (ema=0.22 -> <3.5ms group delay for sharp photon prediction)
+                constexpr float ema = 0.22f;
+                latest_hid_pose_.angular_velocity = {
+                    latest_hid_pose_.angular_velocity.x * (1.0f - ema) + raw_omega.x * ema,
+                    latest_hid_pose_.angular_velocity.y * (1.0f - ema) + raw_omega.y * ema,
+                    latest_hid_pose_.angular_velocity.z * (1.0f - ema) + raw_omega.z * ema
                 };
-                // Conservative damped forward velocity prediction (0.35x) eliminates 15Hz->90Hz phase lag without overshoot
-                latest_hid_pose_.linear_velocity = Vec3Scale(filtered_vio_dpos_, 0.35f);
-                latest_hid_pose_.valid_flags =
-                    HVR_POSE_ORIENTATION_VALID | HVR_POSE_POSITION_VALID |
-                    HVR_POSE_ANG_VEL_VALID | HVR_POSE_LIN_VEL_VALID;
-            } else {
-                filtered_vio_init_ = false;
-                filtered_vio_dpos_ = {0.0f, 0.0f, 0.0f};
-                latest_hid_pose_.position = {neck.x, standing_eye_height_m_ + neck.y, neck.z};
-                latest_hid_pose_.linear_velocity = {0.0f, 0.0f, 0.0f};
-                latest_hid_pose_.valid_flags =
-                    HVR_POSE_ORIENTATION_VALID | HVR_POSE_POSITION_VALID | HVR_POSE_ANG_VEL_VALID;
+                latest_hid_pose_.orientation = q;
+                if (has_vio_6dof) {
+                    // Tightly-coupled 1000Hz IMU linear-accel preintegration + 1-Euro Speed-Adaptive VIO Filter
+                    if (!filtered_vio_init_) {
+                        filtered_vio_pos_ = vio_pos;
+                        filtered_vio_dpos_ = {0.0f, 0.0f, 0.0f};
+                        filtered_vio_init_ = true;
+                    } else {
+                        // Gently preintegrate 1000Hz world linear accel between 15Hz SLAM frames, damped by VIO velocity
+                        filtered_vio_dpos_ = {
+                            filtered_vio_dpos_.x + a_world_lin.x * dt * 0.45f,
+                            filtered_vio_dpos_.y + a_world_lin.y * dt * 0.45f,
+                            filtered_vio_dpos_.z + a_world_lin.z * dt * 0.45f
+                        };
+                        float a_d = OneEuroAlpha(dt, 12.0f);
+                        filtered_vio_dpos_ = {
+                            filtered_vio_dpos_.x + a_d * (vio_vel.x - filtered_vio_dpos_.x),
+                            filtered_vio_dpos_.y + a_d * (vio_vel.y - filtered_vio_dpos_.y),
+                            filtered_vio_dpos_.z + a_d * (vio_vel.z - filtered_vio_dpos_.z)
+                        };
+                        float speed = Vec3Length(filtered_vio_dpos_);
+                        float cutoff = 1.8f + 28.0f * speed;
+                        float a_p = OneEuroAlpha(dt, cutoff);
+                        HvrVec3 pred_pos = Vec3Add(filtered_vio_pos_, Vec3Scale(filtered_vio_dpos_, dt * 0.5f));
+                        filtered_vio_pos_ = {
+                            pred_pos.x + a_p * (vio_pos.x - pred_pos.x),
+                            pred_pos.y + a_p * (vio_pos.y - pred_pos.y),
+                            pred_pos.z + a_p * (vio_pos.z - pred_pos.z)
+                        };
+                    }
+
+                    latest_hid_pose_.position = {
+                        filtered_vio_pos_.x,
+                        standing_eye_height_m_ + filtered_vio_pos_.y,
+                        filtered_vio_pos_.z
+                    };
+                    latest_hid_pose_.linear_velocity = Vec3Scale(filtered_vio_dpos_, 0.40f);
+                    latest_hid_pose_.valid_flags =
+                        HVR_POSE_ORIENTATION_VALID | HVR_POSE_POSITION_VALID |
+                        HVR_POSE_ANG_VEL_VALID | HVR_POSE_LIN_VEL_VALID;
+                } else {
+                    filtered_vio_init_ = false;
+                    filtered_vio_dpos_ = {0.0f, 0.0f, 0.0f};
+                    latest_hid_pose_.position = {neck.x, standing_eye_height_m_ + neck.y, neck.z};
+                    latest_hid_pose_.linear_velocity = {0.0f, 0.0f, 0.0f};
+                    latest_hid_pose_.valid_flags =
+                        HVR_POSE_ORIENTATION_VALID | HVR_POSE_POSITION_VALID | HVR_POSE_ANG_VEL_VALID;
+                }
+                latest_hid_pose_.timestamp_ns = now_ns;
+                ring_sample = latest_hid_pose_;
             }
-            latest_hid_pose_.timestamp_ns = now_ns;
+            head_pose_ring_.Push(now_ns, ring_sample);
 
             if (!slam_.IsLoaded()) {
                 active_source_.store(has_vio_6dof
@@ -682,6 +754,21 @@ void HvrHeadsetTracker::HidWorkerLoop() {
 
             if (!slam_.IsLoaded()) {
                 active_source_.store(TrackingSourceKind::NativeHidImu3DoF);
+            }
+        }
+
+        // Par-CG012 Onboard Calibration Flash Fingerprint Response (Cmd 0x2A)
+        if (active_hid_pid_.load() == cfg_.cg012_pid && n >= 82 && buf[48] == 0x2A) {
+            uint8_t tgt = 0;
+            std::string hash_hex;
+            if (StereoRigCalibration::ParseFlashHashResponse(buf.data(), static_cast<size_t>(n), tgt, hash_hex)) {
+                std::lock_guard<std::mutex> cl(calib_meta_mutex_);
+                if (calib_flash_hash_ != hash_hex) {
+                    calib_flash_hash_ = hash_hex;
+                    calib_source_label_ = "onboard_flash_verified";
+                    HVR_LOG_INFO("Calib", "Verified Par-CG012 onboard calibration flash (target=%u hash=%s)",
+                                 static_cast<unsigned>(tgt), hash_hex.c_str());
+                }
             }
         }
 
@@ -798,6 +885,13 @@ void HvrHeadsetTracker::CheckHotReloadHidConfig() {
             // do not clobber live reclined_mode_ when recenter_nonce or mount offsets hot-reload!
             ahrs_.SetBeta(cfg_.madgwick_beta);
 
+            cfg_.enable_controller_haptics = reloaded.enable_controller_haptics;
+            cfg_.haptics_intensity_scale = reloaded.haptics_intensity_scale;
+            cfg_.enable_cv10_mag_yaw_lock = reloaded.enable_cv10_mag_yaw_lock;
+            cfg_.enable_controller_pnp_eskf = reloaded.enable_controller_pnp_eskf;
+            controller_tracker_.SetHapticsConfig(cfg_.enable_controller_haptics, cfg_.haptics_intensity_scale);
+            controller_tracker_.SetPnpEskfEnabled(cfg_.enable_controller_pnp_eskf);
+
             if (cfg_.enable_stereo_vio_6dof != reloaded.enable_stereo_vio_6dof) {
                 cfg_.enable_stereo_vio_6dof = reloaded.enable_stereo_vio_6dof;
                 stereo_vio_.SetEnabled(cfg_.enable_stereo_vio_6dof);
@@ -812,9 +906,12 @@ void HvrHeadsetTracker::CheckHotReloadHidConfig() {
                 Recenter();
             }
 
-            HVR_LOG_INFO("Tracker", "Hot-reloaded HID config: pitch=%+.1f roll=%+.1f 6dof=%d",
+            HVR_LOG_INFO("Tracker", "Hot-reloaded HID config: pitch=%+.1f roll=%+.1f 6dof=%d hap=%d mag=%d pnp=%d",
                          cfg_.mount_pitch_offset_deg, cfg_.mount_roll_offset_deg,
-                         cfg_.enable_stereo_vio_6dof ? 1 : 0);
+                         cfg_.enable_stereo_vio_6dof ? 1 : 0,
+                         cfg_.enable_controller_haptics ? 1 : 0,
+                         cfg_.enable_cv10_mag_yaw_lock ? 1 : 0,
+                         cfg_.enable_controller_pnp_eskf ? 1 : 0);
         }
     }
 }
@@ -865,6 +962,13 @@ void HvrHeadsetTracker::WriteTelemetrySnapshot(
     HvrPose pose = GetHeadPose(GetMonotonicTimeNs());
     StereoVioStats vs = stereo_vio_.GetStats();
     ControllerTelemetryStats cs = controller_tracker_.GetStats();
+    Cv10ButtonTelemetry bt = cv10_buttons_.GetTelemetry();
+    std::string cal_src, cal_hash;
+    {
+        std::lock_guard<std::mutex> cl(calib_meta_mutex_);
+        cal_src = calib_source_label_;
+        cal_hash = calib_flash_hash_;
+    }
 
     const char* src_name = "SimulatedFallback";
     switch (active_source_.load()) {
@@ -886,7 +990,7 @@ void HvrHeadsetTracker::WriteTelemetrySnapshot(
         ComputePerEyeDiopterCompensation(*active_optics, comp_l, comp_r);
     }
 
-    char json_buf[3072];
+    char json_buf[4096];
     int len = std::snprintf(
         json_buf, sizeof(json_buf),
         "{\n"
@@ -929,9 +1033,21 @@ void HvrHeadsetTracker::WriteTelemetrySnapshot(
         "  \"ctrl_right_6dof\": %s,\n"
         "  \"ctrl_left_battery\": %u,\n"
         "  \"ctrl_right_battery\": %u,\n"
+        "  \"ctrl_left_low_battery\": %s,\n"
+        "  \"ctrl_right_low_battery\": %s,\n"
         "  \"ctrl_left_ir_leds\": %u,\n"
         "  \"ctrl_right_ir_leds\": %u,\n"
-        "  \"ctrl_haptics_sent\": %llu\n"
+        "  \"ctrl_left_pnp_rms_px\": %.2f,\n"
+        "  \"ctrl_right_pnp_rms_px\": %.2f,\n"
+        "  \"ctrl_haptics_enabled\": %s,\n"
+        "  \"ctrl_haptics_sent\": %llu,\n"
+        "  \"mag_yaw_locked\": %s,\n"
+        "  \"mag_accuracy\": %u,\n"
+        "  \"calib_source\": \"%s\",\n"
+        "  \"calib_hash\": \"%s\",\n"
+        "  \"cv10_btn_connected\": %s,\n"
+        "  \"cv10_last_button\": \"%s\",\n"
+        "  \"cv10_button_events\": %llu\n"
         "}\n",
         src_name,
         hid_connected_.load() ? "true" : "false",
@@ -972,9 +1088,21 @@ void HvrHeadsetTracker::WriteTelemetrySnapshot(
         cs.optical_6dof_active[1] ? "true" : "false",
         static_cast<unsigned>(cs.battery_percent[0]),
         static_cast<unsigned>(cs.battery_percent[1]),
+        cs.low_battery[0] ? "true" : "false",
+        cs.low_battery[1] ? "true" : "false",
         cs.matched_ir_leds[0],
         cs.matched_ir_leds[1],
-        static_cast<unsigned long long>(cs.haptics_sent[0] + cs.haptics_sent[1]));
+        FiniteOrZero(cs.pnp_reproj_rms_px[0]),
+        FiniteOrZero(cs.pnp_reproj_rms_px[1]),
+        controller_tracker_.IsHapticsEnabled() ? "true" : "false",
+        static_cast<unsigned long long>(cs.haptics_sent[0] + cs.haptics_sent[1]),
+        mag_yaw_locked_.load() ? "true" : "false",
+        static_cast<unsigned>(last_mag_accuracy_.load()),
+        cal_src.c_str(),
+        cal_hash.c_str(),
+        bt.connected ? "true" : "false",
+        bt.last_button.c_str(),
+        static_cast<unsigned long long>(bt.event_count));
     if (len <= 0 || len >= static_cast<int>(sizeof(json_buf))) return;
 
     // Replace any locale comma decimal separators inside numeric fields just in case host changed C LC_NUMERIC

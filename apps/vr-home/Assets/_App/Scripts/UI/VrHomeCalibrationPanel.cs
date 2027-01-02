@@ -20,7 +20,10 @@ namespace HvrApps.VrHome.UI
         private Text _poseTelemetryText;
 
         private VrHomeUiStyle.SpatialButtonRefs _vioToggleBtn;
+        private VrHomeUiStyle.SpatialButtonRefs _hapticsToggleBtn;
         private VrHomeUiStyle.SpatialButtonRefs _distortionToggleBtn;
+        private bool _warnedLeftLowBat;
+        private bool _warnedRightLowBat;
 
         private VrHomeSpatialSlider _pitchSlider;
         private Text _pitchValText;
@@ -81,11 +84,15 @@ namespace HvrApps.VrHome.UI
             string vioTag = t.vio_tracking_active
                 ? "<color=#4DF5A3><b>6DoF 已锁定</b></color>"
                 : (t.bare_glasses_mode
-                    ? "<color=#4DF5A3><b>166g 裸镜内置 1kHz IMU</b></color>"
+                    ? (t.mag_yaw_locked
+                        ? "<color=#4DF5A3><b>166g 裸镜 9轴锁偏航</b></color>"
+                        : "<color=#4DF5A3><b>166g 裸镜内置 1kHz IMU</b></color>")
                     : (t.vio_enabled ? "<color=#52E0FF><b>6DoF 初始化</b></color>" : "<color=#C8DCF2><b>纯 3DoF</b></color>"));
 
+            string hwExtra = _bridge.GetFriendlyHardwareExtraLabel();
+            string hwExtraPart = string.IsNullOrEmpty(hwExtra) ? string.Empty : $"  |  <b>{hwExtra}</b>";
             _telemetrySummaryText.text =
-                $"{vioTag}  |  IMU: <b>{t.hid_packets:N0}</b>  |  度数配平: <b>L{t.left_diopter_deg:F0}°/R{t.right_diopter_deg:F0}°</b>  |  <b>{t.compositor_fps:F0}Hz</b>";
+                $"{vioTag}{hwExtraPart}  |  IMU: <b>{t.hid_packets:N0}</b>  |  度数: <b>L{t.left_diopter_deg:F0}°/R{t.right_diopter_deg:F0}°</b>  |  <b>{t.compositor_fps:F0}Hz</b>";
 
             float dxCm = t.head_x * 100f;
             float dyCm = (t.head_y - _bridge.OpticsConfig.standing_eye_height_meters) * 100f;
@@ -93,6 +100,26 @@ namespace HvrApps.VrHome.UI
             string ctrlTag = _bridge.GetFriendlyControllerStatusLabel();
             _poseTelemetryText.text =
                 $"位移 <b>X{dxCm:+0.0;-0.0;0.0} Y{dyCm:+0.0;-0.0;0.0} Z{dzCm:+0.0;-0.0;0.0}cm</b>  |  手柄: <color=#52E0FF><b>{ctrlTag}</b></color>";
+
+            if (t.ctrl_left_connected && t.ctrl_left_low_battery && !_warnedLeftLowBat)
+            {
+                _warnedLeftLowBat = true;
+                _showToast?.Invoke($"左手柄电量偏低（{t.ctrl_left_battery}%），请及时更换电池", true);
+            }
+            else if (!t.ctrl_left_low_battery)
+            {
+                _warnedLeftLowBat = false;
+            }
+
+            if (t.ctrl_right_connected && t.ctrl_right_low_battery && !_warnedRightLowBat)
+            {
+                _warnedRightLowBat = true;
+                _showToast?.Invoke($"右手柄电量偏低（{t.ctrl_right_battery}%），请及时更换电池", true);
+            }
+            else if (!t.ctrl_right_low_battery)
+            {
+                _warnedRightLowBat = false;
+            }
         }
 
         public void SyncControlsFromConfig()
@@ -104,6 +131,9 @@ namespace HvrApps.VrHome.UI
 
             _vioToggleBtn?.SetSelected(hid.enable_stereo_vio_6dof);
             _vioToggleBtn?.SetLabel(hid.enable_stereo_vio_6dof ? "<b>6DoF：开启</b>" : "<b>6DoF：关(3DoF)</b>");
+
+            _hapticsToggleBtn?.SetSelected(hid.enable_controller_haptics);
+            _hapticsToggleBtn?.SetLabel(hid.enable_controller_haptics ? "<b>手柄震动：开</b>" : "<b>手柄震动：关</b>");
 
             _distortionToggleBtn?.SetSelected(opt.distortion_enabled);
             _distortionToggleBtn?.SetLabel(opt.distortion_enabled ? "<b>短焦反畸变：开启</b>" : "<b>短焦反畸变：关闭</b>");
@@ -279,12 +309,28 @@ namespace HvrApps.VrHome.UI
                     _showToast?.Invoke($"安装横滚角已保存：{v:+0.0;-0.0;0.0}°", false);
                 });
 
+            _hapticsToggleBtn = VrHomeUiStyle.CreateSpatialButton(
+                leftCard,
+                "BtnToggleHaptics",
+                "<b>手柄震动：关</b>",
+                new Vector2(-112f, -138f),
+                new Vector2(218f, 48f),
+                20,
+                () =>
+                {
+                    bool next = !_bridge.HidConfig.enable_controller_haptics;
+                    _bridge.SetControllerHapticsEnabled(next);
+                    SyncControlsFromConfig();
+                    _showToast?.Invoke(next ? "已开启手柄硬件震动" : "已关闭手柄硬件震动（静音）", false);
+                },
+                false);
+
             VrHomeUiStyle.CreateSpatialButton(
                 leftCard,
                 "BtnResetCv10",
-                "<b>恢复 CV10 + CG012 推荐预设</b>",
-                new Vector2(0f, -138f),
-                new Vector2(446f, 48f),
+                "<b>恢复推荐预设</b>",
+                new Vector2(114f, -138f),
+                new Vector2(218f, 48f),
                 20,
                 () =>
                 {

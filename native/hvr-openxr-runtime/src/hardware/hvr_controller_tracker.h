@@ -2,6 +2,8 @@
 
 #include "../../include/hvr_driver_abi.h"
 #include "../core/hvr_math.h"
+#include "hvr_controller_pnp_eskf.h"
+#include "hvr_factory_calibration.h"
 #include "hvr_stereo_vio.h"
 
 #include <array>
@@ -37,8 +39,10 @@ struct ControllerTelemetryStats {
     bool connected[2]{false, false};
     bool imu_active[2]{false, false};
     bool optical_6dof_active[2]{false, false};
+    bool low_battery[2]{false, false};
     uint8_t battery_percent[2]{0, 0};
     uint32_t matched_ir_leds[2]{0, 0};
+    float pnp_reproj_rms_px[2]{0.0f, 0.0f};
     uint32_t ir_blobs_left_cam = 0;
     uint32_t ir_blobs_right_cam = 0;
     uint8_t ir_max_luma_left_cam = 0;
@@ -50,18 +54,18 @@ struct ControllerTelemetryStats {
 
 // =============================================================================
 // 100% Self-Owned C++20 HUAWEI Par-CG012 Dual 6DoF Controller Tracker
-// - 250Hz native HID IMU + button/trigger/grip/joystick decoder (12D1:3A09 MI_02)
-// - Factory IMU-to-OpenXR extrinsics + Madgwick AHRS with swing-accel gating
-// - 30Hz dual-camera 640x480 IR LED constellation stereo/monocular 6DoF solver
-//   with ICP LED centroid refinement, optical yaw drift cancellation & 1-Euro filter
+// - 100Hz/250Hz native HID IMU + button/trigger/grip/joystick decoder (12D1:3A09 MI_02)
+// - Factory IMU scale/extrinsics + 12-state ESKF (position, velocity, orientation, bg, ba)
+// - 30Hz dual-camera 640x480 KB4 fisheye 16-LED rigid-body SE(3) 2D-reprojection PnP
 // - Seamless 3DoF anatomical elbow-model fallback when outside camera FOV
-// - Native 64-byte HID output report hardware haptics (command 0x26)
+// - Configurable native 64-byte HID output report hardware haptics (command 0x26)
 // =============================================================================
 class HvrControllerTracker {
 public:
     HvrControllerTracker();
 
     void Configure(const StereoVioCalibration& calib);
+    void ConfigureRig(const StereoRigCalibration& rig);
     void Reset();
 
     // Decode 128-byte Par-CG012 HID input report (pure function, directly unit-testable)
@@ -73,10 +77,11 @@ public:
     // Encode 64-byte Par-CG012 HID output report for controller live connection status query (Cmd 0x28)
     static void BuildStatusQueryReport(uint8_t out_64[64]);
 
-    // Feed 1000Hz Par-CG012 HID input report (contains 250Hz Left/Right controller telemetry)
+    // Feed 1000Hz Par-CG012 HID input report (contains Left/Right controller telemetry or 0x28 status)
     bool ProcessHidReport(const uint8_t* data, size_t len, int64_t host_ts_ns, const HvrPose& raw_head_pose);
 
     // Feed 30Hz dark IR stereo frame (1280x480 Gray8: Left 640x480 | Right 640x480)
+    // raw_head_pose should already be time-aligned via PoseRingBuffer (-32ms hardware delay)!
     uint32_t ProcessIrStereoFrame(
         const uint8_t* raw_frame_1280x480,
         uint32_t width,
@@ -95,9 +100,11 @@ public:
         const HvrPose& raw_head_pose,
         HvrControllerState& out_state) const;
 
-    // Enable/disable hardware haptic motor output (default disabled unless explicitly enabled)
+    // Enable/disable & scale hardware haptic motor output (default disabled unless enabled in config)
     void SetHapticsEnabled(bool enabled) { haptics_enabled_ = enabled; }
+    void SetHapticsConfig(bool enabled, float intensity_scale);
     bool IsHapticsEnabled() const { return haptics_enabled_; }
+    void SetPnpEskfEnabled(bool enabled) { enable_pnp_orientation_ = enabled; }
 
     // Queue a hardware haptic vibration (drained by HID worker thread)
     void QueueHaptic(uint8_t hand_index, float amplitude, float duration_sec);
@@ -108,24 +115,15 @@ public:
     bool HasAnyConnected() const;
     ControllerTelemetryStats GetStats(int64_t now_ns = 0) const;
 
-    // Expose factory LED constellation in OpenXR controller grip frame (for tests/diagnostics)
+    // Expose factory LED constellation in OpenXR controller grip frame (for PnP solver & tests)
     static void GetLedModelOxr(uint8_t hand_index, int led_idx, HvrVec3& out_pos, HvrVec3& out_normal);
 
 private:
-    struct IrBlob2D {
-        float u = 0.0f;
-        float v = 0.0f;
-        float mass = 0.0f;
-        uint8_t peak = 0;
-        int pixel_count = 0;
-    };
-
     struct HandState {
         bool connected = false;
         bool confirmed_asleep = false;
         int64_t last_packet_ns = 0;
         int64_t last_rf_change_ns = 0;
-        int64_t last_imu_ns = 0;
         uint8_t last_raw_slice[36]{};
         bool has_raw_slice = false;
         uint32_t rf_change_count = 0;
@@ -152,31 +150,7 @@ private:
         float joy_max_y = 10000.0f;
         float joy_min_y = -10000.0f;
 
-        // 100Hz/250Hz IMU AHRS orientation + fast variance-based gyro bias calibration + yaw offset
-        MadgwickAhrs ahrs{0.055f};
-        bool has_prev_imu_sample = false;
-        HvrVec3 prev_raw_gyro_oxr{0.0f, 0.0f, 0.0f};
-        HvrVec3 prev_raw_accel_oxr{0.0f, 0.0f, 0.0f};
-        int still_streak = 0;
-        int gyro_bias_samples = 0;
-        HvrVec3 gyro_bias_accum{0.0f, 0.0f, 0.0f};
-        HvrVec3 gyro_bias_oxr{0.0f, 0.0f, 0.0f};
-        bool yaw_initialized = false;
-        float yaw_offset_rad = 0.0f;
-        HvrQuat world_orientation = QuatIdentity();
-        HvrVec3 angular_velocity_local{0.0f, 0.0f, 0.0f};
-
-        // 30Hz optical 6DoF state + 1-Euro smoothing
-        bool has_optical_pos = false;
-        int64_t last_optical_ns = 0;
-        uint32_t last_matched_leds = 0;
-        HvrVec3 optical_pos_world{0.0f, 0.0f, 0.0f};
-        HvrVec3 smooth_pos_world{0.0f, 0.0f, 0.0f};
-        HvrVec3 smooth_vel_world{0.0f, 0.0f, 0.0f};
-        HvrVec3 filtered_dpos{0.0f, 0.0f, 0.0f};
-        float optical_blend = 0.0f; // 1 = pure optical 6DoF, 0 = 3DoF elbow model
-
-        uint64_t imu_packets = 0;
+        ControllerEskf eskf{};
     };
 
     struct PendingHaptic {
@@ -192,14 +166,13 @@ private:
 
     void ExtractIrBlobs640x480(
         const uint8_t* img_row0, uint32_t stride_bytes, uint32_t height,
-        std::vector<IrBlob2D>& out_blobs, uint8_t& out_max_luma) const;
-
-    HvrVec3 UnprojectCam640(float u, float v) const;
-    bool ProjectCam640(const HvrVec3& pt_cam_xr, float& out_u, float& out_v) const;
+        std::vector<IrBlobObs2D>& out_blobs, uint8_t& out_max_luma) const;
 
     mutable std::mutex mutex_;
-    StereoVioCalibration calib_{};
+    StereoRigCalibration rig_{};
     bool haptics_enabled_ = false;
+    float haptics_intensity_scale_ = 0.65f;
+    bool enable_pnp_orientation_ = true;
     HandState hands_[2]{};
     PendingHaptic haptics_[2]{};
 
@@ -210,11 +183,10 @@ private:
     uint64_t ir_frames_processed_ = 0;
     uint64_t haptics_sent_[2]{0, 0};
 
-    // Preallocated scratch buffers for zero-churn 30Hz IR blob extraction
     mutable std::vector<uint8_t> visited_mask_;
     mutable std::vector<int> bfs_queue_;
-    mutable std::vector<IrBlob2D> blobs_l_;
-    mutable std::vector<IrBlob2D> blobs_r_;
+    mutable std::vector<IrBlobObs2D> blobs_l_;
+    mutable std::vector<IrBlobObs2D> blobs_r_;
 };
 
 } // namespace hvr

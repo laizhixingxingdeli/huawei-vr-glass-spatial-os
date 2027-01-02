@@ -116,6 +116,8 @@ namespace HvrGlass.UI
         private HvrGlassSlider _ipdSlider;
         private Text _ipdVal;
         private HvrGlassTheme.GlassButtonRefs _btnDistortion;
+        private HvrGlassTheme.GlassButtonRefs _btnControllerHaptics;
+        private HvrGlassTheme.GlassButtonRefs _btnVioQuick;
         private HvrGlassTheme.GlassButtonRefs _btnVio6Dof;
         private HvrGlassSlider _k1Slider;
         private Text _k1Val;
@@ -400,6 +402,10 @@ namespace HvrGlass.UI
             }
             _btnDistortion?.SetSelected(s.DistortionEnabled);
             _btnDistortion?.SetLabel(s.DistortionEnabled ? "短焦反畸变：开" : "直通锐利：开");
+            _btnControllerHaptics?.SetSelected(s.ControllerHapticsEnabled);
+            _btnControllerHaptics?.SetLabel(s.ControllerHapticsEnabled ? "手柄震动：开" : "手柄震动：关");
+            _btnVioQuick?.SetSelected(s.StereoVio6DofEnabled);
+            _btnVioQuick?.SetLabel(s.StereoVio6DofEnabled ? "6DoF VIO：开" : "纯 3DoF IMU");
             _btnVio6Dof?.SetSelected(s.StereoVio6DofEnabled);
             _btnVio6Dof?.SetLabel(s.StereoVio6DofEnabled ? "6DoF VIO：开" : "纯 3DoF IMU");
             if (_k1Slider != null && !_k1Slider.IsDragging)
@@ -827,9 +833,12 @@ namespace HvrGlass.UI
             _btnDistortion = HvrGlassTheme.CreateButton(c, "BtnDist", "短焦反畸变：开", HvrIconKind.Display, new Vector2(-128f, top - 126f), new Vector2(246f, 44f), 16, () => _host?.SetDistortion(!_lastSnap.DistortionEnabled, _lastSnap.DistortionK1), HvrButtonStyle.FilledPill);
             HvrGlassTheme.CreateButton(c, "BtnResetCv10", "恢复 CV10 推荐值", HvrIconKind.Undo, new Vector2(128f, top - 126f), new Vector2(246f, 44f), 16, () => { _host?.ResetToRecommendedDefaults(); RefreshFromHost(); }, HvrButtonStyle.FilledPill);
 
+            _btnControllerHaptics = HvrGlassTheme.CreateButton(c, "BtnCtrlHaptics", "手柄震动：关", HvrIconKind.Settings, new Vector2(-128f, top - 180f), new Vector2(246f, 44f), 16, () => { _host?.SetControllerHapticsEnabled(!_lastSnap.ControllerHapticsEnabled); RefreshFromHost(); }, HvrButtonStyle.FilledPill);
+            _btnVioQuick = HvrGlassTheme.CreateButton(c, "BtnVioQuick", "6DoF VIO：开", HvrIconKind.Recenter, new Vector2(128f, top - 180f), new Vector2(246f, 44f), 16, () => { _host?.SetStereoVio6Dof(!_lastSnap.StereoVio6DofEnabled); RefreshFromHost(); }, HvrButtonStyle.FilledPill);
+
             // Collapsible 6DoF & Optics Engineering Calibration (shows 3D beacon when this category is open!)
-            var advHw = HvrGlassDisclosureGroup.Create(c, "AdvHw", "6DoF 驱动与光学精校（倾角 / k1 / 光心 / 实时遥测）", new Vector2(0f, top - 190f), 510f, 420f, false);
-            advHw.OnExpandedChanged += expanded => sv.SetContentHeight(expanded ? 760f : 424f);
+            var advHw = HvrGlassDisclosureGroup.Create(c, "AdvHw", "6DoF 驱动与光学精校（倾角 / k1 / 光心 / 实时遥测）", new Vector2(0f, top - 244f), 510f, 420f, false);
+            advHw.OnExpandedChanged += expanded => sv.SetContentHeight(expanded ? 814f : 424f);
             sv.SetContentHeight(424f, true);
             Transform ah = advHw.ContentRoot.transform;
 

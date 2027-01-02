@@ -64,6 +64,7 @@ namespace HvrGlass.UI
         public float LensCenterX;
         public float LensCenterY;
         public bool StereoVio6DofEnabled;
+        public bool ControllerHapticsEnabled;
         public float MountPitchDeg;
         public float MountRollDeg;
         public string TelemetrySummary;
@@ -118,6 +119,7 @@ namespace HvrGlass.UI
         void SetDistortion(bool enabled, float k1);
         void SetLensCenter(float cx, float cy);
         void SetStereoVio6Dof(bool enabled);
+        void SetControllerHapticsEnabled(bool enabled);
         void SetMountAngles(float pitchDeg, float rollDeg);
         void ResetToRecommendedDefaults();
         void SetCalibrationBeaconVisible(bool visible);

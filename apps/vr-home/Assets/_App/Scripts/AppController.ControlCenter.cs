@@ -27,8 +27,10 @@ namespace HvrApps.VrHome
             var tel = _driverBridge != null ? _driverBridge.Telemetry : new HvrRuntimeTelemetrySnapshot();
             bool fresh = _driverBridge != null && _driverBridge.HasFreshTelemetry;
 
+            string hwExtra = _driverBridge != null ? _driverBridge.GetFriendlyHardwareExtraLabel() : string.Empty;
+            string extraPart = string.IsNullOrEmpty(hwExtra) ? string.Empty : $" · {hwExtra}";
             string telStr = fresh
-                ? $"{(tel.vio_tracking_active ? "6DoF 已锁定" : (tel.bare_glasses_mode ? "166g 裸镜 IMU" : "3DoF IMU"))} · {tel.compositor_fps:F0}Hz · 特征点 {tel.vio_features} ({tel.vio_process_ms:F1}ms)"
+                ? $"{_driverBridge.GetFriendlyTrackingModeLabel()}{extraPart} · {tel.compositor_fps:F0}Hz · 手柄 {_driverBridge.GetFriendlyControllerStatusLabel()}"
                 : "自研驱动待机（当前桌面预览）";
 
             return new HvrControlCenterSnapshot
@@ -65,6 +67,7 @@ namespace HvrApps.VrHome
                 LensCenterX = opt.lens_center_offset_x,
                 LensCenterY = opt.lens_center_offset_y,
                 StereoVio6DofEnabled = hid.enable_stereo_vio_6dof,
+                ControllerHapticsEnabled = hid.enable_controller_haptics,
                 MountPitchDeg = hid.mount_pitch_offset_deg,
                 MountRollDeg = hid.mount_roll_offset_deg,
                 TelemetrySummary = telStr
@@ -208,6 +211,12 @@ namespace HvrApps.VrHome
         public void SetDistortion(bool enabled, float k1) { _driverBridge?.SetDistortion(enabled, k1); RefreshControlCenterUi(); }
         public void SetLensCenter(float cx, float cy) => _driverBridge?.SetLensCenterOffset(cx, cy);
         public void SetStereoVio6Dof(bool enabled) { _driverBridge?.SetStereoVioEnabled(enabled); RefreshControlCenterUi(); }
+        public void SetControllerHapticsEnabled(bool enabled)
+        {
+            _driverBridge?.SetControllerHapticsEnabled(enabled);
+            RefreshControlCenterUi();
+            ShowQuietStatusChip(HvrIconKind.Settings, enabled ? "已开启手柄硬件震动" : "已关闭手柄硬件震动（静音）", 2.0f);
+        }
         public void SetMountAngles(float pitchDeg, float rollDeg) => _driverBridge?.SetMountOffsets(pitchDeg, rollDeg);
 
         public void ResetToRecommendedDefaults()
