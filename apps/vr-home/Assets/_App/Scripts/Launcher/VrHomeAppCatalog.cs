@@ -125,7 +125,7 @@ namespace HvrApps.VrHome.Launcher
             Apps.Clear();
             RecentVideos.Clear();
 
-            // 1. 核心内置应用：VR 视频播放器
+            // 1. 核心内置应用：VR 视频播放器 + HVR 空间钢琴
             string playerExe = Path.Combine(_workspaceRoot, "builds", "vr-player", "vr-player.exe");
             Apps.Add(new VrHomeAppEntry
             {
@@ -137,7 +137,18 @@ namespace HvrApps.VrHome.Launcher
                 IsBuilt = File.Exists(playerExe)
             });
 
-            // 2. 扫描 builds 下其他已编译的自研 VR 应用（排除 vr-home 与 vr-player）
+            string pianoExe = Path.Combine(_workspaceRoot, "builds", "vr-piano", "vr-piano.exe");
+            Apps.Add(new VrHomeAppEntry
+            {
+                Id = "vr-piano",
+                DisplayName = "HVR 空间钢琴",
+                Subtitle = "90Hz 3D 钢琴 · 瀑布流音游 · 机械键盘实时合成",
+                Badge = "音乐",
+                ExePath = pianoExe,
+                IsBuilt = File.Exists(pianoExe)
+            });
+
+            // 2. 扫描 builds 下其他已编译的自研 VR 应用（排除已内置的 vr-home / vr-player / vr-piano）
             string buildsDir = Path.Combine(_workspaceRoot, "builds");
             if (Directory.Exists(buildsDir))
             {
@@ -148,7 +159,8 @@ namespace HvrApps.VrHome.Launcher
                     {
                         string folderName = Path.GetFileName(subDirs[i]);
                         if (string.Equals(folderName, "vr-home", StringComparison.OrdinalIgnoreCase) ||
-                            string.Equals(folderName, "vr-player", StringComparison.OrdinalIgnoreCase))
+                            string.Equals(folderName, "vr-player", StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(folderName, "vr-piano", StringComparison.OrdinalIgnoreCase))
                         {
                             continue;
                         }

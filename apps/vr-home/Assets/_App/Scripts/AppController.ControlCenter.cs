@@ -321,6 +321,11 @@ namespace HvrApps.VrHome
                 EnterEmbeddedCinema(null, fromBrowser: false, openBrowserDrawerIfEmpty: true);
             }
             else if (Input.GetKeyDown(KeyCode.Alpha2)) EnterEmbeddedBrowser(null);
+            else if (Input.GetKeyDown(KeyCode.Alpha3))
+            {
+                VrHomeAppEntry piano = _catalog?.FindAppById("vr-piano");
+                if (piano != null) LaunchApp(piano, null);
+            }
             else if (Input.GetKeyDown(KeyCode.O)) PickVideoAndLaunchPlayer();
             else if (Input.GetKeyDown(KeyCode.V)) LaunchPlayerFromClipboardUrl();
             else if (Input.GetKeyDown(KeyCode.C)) OpenControlCenterCategory(HvrSettingsCategory.HardwareCalibration);

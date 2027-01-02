@@ -38,7 +38,8 @@
 - [voice-local.md](voice-local.md)：本地毫秒级规则直控、唤醒/免唤醒、5 秒连续微调窗、8 秒语音撤销与安静退下。
 - [voice-ai.md](voice-ai.md)：全双工流式对话与插话打断、多模态截屏看屏/看实景、实时双语同声字幕与场景宏撤销。
 
-### 5. 跨功能端到端场景
+### 5. 独立空间应用与跨功能端到端场景
+- [vr-piano.md](vr-piano.md)：90Hz 机械键盘 3D 空间钢琴、24 复音实时合成器、5 首内置曲谱瀑布流与练琴等待模式。
 - [multi-surface-journeys.md](multi-surface-journeys.md)：浏览器搜片直送 3D 影院、平躺观影 + 语音微调 + 透视喝水、应用切换零闪屏回退。
 
 ---

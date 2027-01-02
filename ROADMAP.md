@@ -7,11 +7,11 @@
 
 ## 🚧 正在做
 
-- （当前无进行中任务）
+- [ ] HVR 空间钢琴（`apps/vr-piano`，机械键盘 90Hz 3D 钢琴 + 实时合成器 + 瀑布流音游；分支 `feat/vr-piano`，worktree `c:\program1\VR-piano`）
 
 ## 📋 下一步
 
-- [ ] VR 钢琴追踪（分支 `feat/vr-piano`；草稿已在本地 `tools/vr-piano-tracker/`、`tools/launch-vr-piano-cam.ps1`，尚未提交）
+- （当前无待排期任务）
 
 ## 💡 想法池（以后再说）
 

@@ -1,0 +1,19 @@
+{
+  "name": "HvrApps.VrPiano.Runtime",
+  "rootNamespace": "HvrApps.VrPiano",
+  "references": [
+    "HvrGlass.Core",
+    "HvrGlass.Input",
+    "HvrGlass.UI",
+    "UnityEngine.UI"
+  ],
+  "includePlatforms": [],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": true,
+  "defineConstraints": [],
+  "versionDefines": [],
+  "noEngineReferences": false
+}

@@ -50,6 +50,7 @@ tools/.*-venv/
 .venv/
 venv/
 tools/vr-piano-tracker/models/*.task
+tools/vr-piano-tracker/models/scrcpy-server*
 __pycache__/
 *.pyc
 *.pyo
@@ -71,6 +72,7 @@ native/hvr-vr-browser/third_party/webview2/
 
 # Local secrets, API keys, cookies, runtime logs & live telemetry
 config/hvr_ai_assistant.json
+config/piano_desk_calibration.json
 native/hvr-openxr-runtime/config/*.local.json
 .env
 *.log

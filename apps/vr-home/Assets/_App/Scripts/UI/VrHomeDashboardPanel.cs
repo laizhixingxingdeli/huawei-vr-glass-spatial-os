@@ -418,10 +418,10 @@ namespace HvrApps.VrHome.UI
                 () => _controller?.PickVideoAndLaunchPlayer(),
                 HvrButtonStyle.FilledPill);
 
-            // ---- Bottom-Right Card: 90Hz Curved PC Desktop Screen (468 x 138) ----
+            // ---- Bottom-Right Left Card: 90Hz Curved PC Desktop Screen (226 x 138) ----
             var deskCard = HvrGlassTheme.CreateButton(
                 parent, "CardDesktopMirror", string.Empty, HvrIconKind.None,
-                new Vector2(266f, -13f), new Vector2(468f, 138f), 20,
+                new Vector2(145f, -13f), new Vector2(226f, 138f), 20,
                 () => _controller?.EnterVirtualDesktopCinema(),
                 HvrButtonStyle.GlassCard,
                 false,
@@ -429,16 +429,36 @@ namespace HvrApps.VrHome.UI
                 new Color(0.62f, 0.68f, 0.78f, 0.16f));
 
             RectTransform dkRt = deskCard.Rect;
-            HvrGlassTheme.CreateLabel(dkRt, "TitleDesk", "电脑曲面屏", new Vector2(-56f, 18f), new Vector2(290f, 34f), 24, TextAnchor.MiddleLeft, HvrGlassTheme.TextPrimary, FontStyle.Bold);
-            HvrGlassTheme.CreateLabel(dkRt, "SubDesk", "90Hz PC 桌面投屏 · 办公与其它软件", new Vector2(-56f, -18f), new Vector2(290f, 26f), 16, TextAnchor.MiddleLeft, HvrGlassTheme.TextSecondary);
+            RectTransform dkIconBox = HvrGlassTheme.CreateGlassPanel(dkRt, "IconDeskBox", new Vector2(-68f, 32f), new Vector2(44f, 44f), 14f, new Color(1f, 1f, 1f, 0.08f), HvrGlassTheme.GlassRimHighlight, false);
+            HvrGlassTheme.CreateIcon(dkIconBox, "IcoDesk", HvrIconKind.Desktop, Vector2.zero, 24f, HvrGlassTheme.TextPrimary);
+            HvrGlassTheme.CreateLabel(dkRt, "TitleDesk", "电脑曲面屏", new Vector2(0f, -12f), new Vector2(188f, 30f), 21, TextAnchor.MiddleLeft, HvrGlassTheme.TextPrimary, FontStyle.Bold);
+            HvrGlassTheme.CreateLabel(dkRt, "SubDesk", "90Hz PC 桌面投屏", new Vector2(0f, -42f), new Vector2(188f, 22f), 14, TextAnchor.MiddleLeft, HvrGlassTheme.TextSecondary);
 
-            RectTransform dkIconBox = HvrGlassTheme.CreateGlassPanel(dkRt, "IconDeskBox", new Vector2(174f, 0f), new Vector2(54f, 54f), 16f, new Color(1f, 1f, 1f, 0.08f), HvrGlassTheme.GlassRimHighlight, false);
-            HvrGlassTheme.CreateIcon(dkIconBox, "IcoDesk", HvrIconKind.Desktop, Vector2.zero, 28f, HvrGlassTheme.TextPrimary);
+            // ---- Bottom-Right Right Card: HVR Spatial Piano (226 x 138) ----
+            var pianoCard = HvrGlassTheme.CreateButton(
+                parent, "CardSpatialPiano", string.Empty, HvrIconKind.None,
+                new Vector2(387f, -13f), new Vector2(226f, 138f), 20,
+                () =>
+                {
+                    VrHomeAppEntry app = _catalog?.FindAppById("vr-piano");
+                    if (app != null) _controller?.LaunchApp(app, null);
+                },
+                HvrButtonStyle.GlassCard,
+                false,
+                TextAnchor.MiddleLeft,
+                new Color(0.56f, 0.36f, 0.94f, 0.24f));
+
+            RectTransform pnRt = pianoCard.Rect;
+            RectTransform pnIconBox = HvrGlassTheme.CreateGlassPanel(pnRt, "IconPianoBox", new Vector2(-68f, 32f), new Vector2(44f, 44f), 14f, new Color(1f, 1f, 1f, 0.08f), HvrGlassTheme.GlassRimHighlight, false);
+            HvrGlassTheme.CreateIcon(pnIconBox, "IcoPiano", HvrIconKind.Sparkles, Vector2.zero, 24f, new Color(0.98f, 0.82f, 0.32f, 1f));
+            HvrGlassTheme.CreateLabel(pnRt, "TitlePiano", "空间钢琴", new Vector2(0f, -12f), new Vector2(188f, 30f), 21, TextAnchor.MiddleLeft, HvrGlassTheme.TextPrimary, FontStyle.Bold);
+            HvrGlassTheme.CreateLabel(pnRt, "SubPiano", "3D 钢琴 · 瀑布流音游", new Vector2(0f, -42f), new Vector2(188f, 22f), 14, TextAnchor.MiddleLeft, HvrGlassTheme.TextSecondary);
 
             // Register main Bento cards for UI Atlas #58 Staggered Reveal choreography
             _homeReveal?.RegisterItem(heroRt, 0.045f);
             _homeReveal?.RegisterItem(plRt, 0.045f);
             _homeReveal?.RegisterItem(dkRt, 0.045f);
+            _homeReveal?.RegisterItem(pnRt, 0.045f);
         }
 
         private void BuildContinueWatchingSection(Transform parent)
