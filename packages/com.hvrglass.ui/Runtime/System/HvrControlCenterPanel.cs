@@ -27,9 +27,12 @@ namespace HvrGlass.UI
 
         private GameObject _islandCanvasGo;
         private HvrCanvasFader _islandFader;
+        private HvrStaggeredRevealGroup _islandReveal;
 
         private GameObject _fullCanvasGo;
         private HvrCanvasFader _fullFader;
+        private HvrSlidingPillIndicator _catIndicator;
+        private bool _catIndicatorSnapped;
         private HvrBinocularCalibrationWizard _calWizard;
 
         // Level 1: Control Island refs
@@ -173,9 +176,15 @@ namespace HvrGlass.UI
             {
                 _calWizard.Close(immediate: true);
             }
+            ViewState prev = _viewState;
             _viewState = next;
             _islandFader?.SetVisible(next == ViewState.QuickIsland, immediate);
             _fullFader?.SetVisible(next == ViewState.FullSettings, immediate);
+            if (next == ViewState.QuickIsland && prev != ViewState.QuickIsland)
+            {
+                if (immediate) _islandReveal?.RevealImmediate();
+                else _islandReveal?.PlayReveal(0.22f);
+            }
 
             bool showCalBeacon = next == ViewState.FullSettings && _activeCategory == HvrSettingsCategory.HardwareCalibration;
             _host?.SetCalibrationBeaconVisible(showCalBeacon);
@@ -447,6 +456,11 @@ namespace HvrGlass.UI
             _activeCategory = cat;
             foreach (var kv in _catButtons) kv.Value?.SetSelected(kv.Key == cat);
             foreach (var kv in _catPanes) if (kv.Value != null) kv.Value.SetActive(kv.Key == cat);
+            if (_catIndicator != null && _catButtons.TryGetValue(cat, out var activeBtn) && activeBtn != null)
+            {
+                _catIndicator.MoveTo(activeBtn.Rect, immediate: !_catIndicatorSnapped);
+                _catIndicatorSnapped = true;
+            }
 
             bool showBeacon = _viewState == ViewState.FullSettings && cat == HvrSettingsCategory.HardwareCalibration;
             _host?.SetCalibrationBeaconVisible(showBeacon);
@@ -482,11 +496,17 @@ namespace HvrGlass.UI
             HvrGlassTheme.CreateButton(card, "BtnIslandClose", string.Empty, HvrIconKind.Close, new Vector2(162f, 236f), new Vector2(36f, 36f), 16, () => Close(), HvrButtonStyle.Borderless);
             HvrGlassTheme.CreateDivider(card, "IslTopDiv", new Vector2(0f, 208f), new Vector2(354f, 1f));
 
-            // 2x2 Scenario Tiles (clean breathing room)
+            // 2x2 Scenario Tiles (clean breathing room + UI Atlas #58 Staggered Reveal)
             _tileLights = HvrGlassToggleTile.Create(card, "TileLights", HvrIconKind.Moon, "影院熄灯", "柔光影院", new Vector2(-91f, 150f), new Vector2(170f, 92f), () => _host?.SetLightsOut(!_lastSnap.LightsOut));
             _tilePassthrough = HvrGlassToggleTile.Create(card, "TilePt", HvrIconKind.Passthrough, "实景透视", "已关闭", new Vector2(91f, 150f), new Vector2(170f, 92f), () => _host?.CyclePassthroughMode());
             _tileRecline = HvrGlassToggleTile.Create(card, "TileRecline", HvrIconKind.Recline, "躺看模式", "坐姿水平", new Vector2(-91f, 46f), new Vector2(170f, 92f), () => _host?.ToggleReclinedMode(), HvrGlassTheme.StatusEmerald);
             _tileWakeWord = HvrGlassToggleTile.Create(card, "TileWake", HvrIconKind.Sparkles, "免唤醒语音", "小艺常驻开", new Vector2(91f, 46f), new Vector2(170f, 92f), () => _host?.SetWakeWordEnabled(!_lastSnap.WakeWordEnabled), HvrGlassTheme.StatusEmerald);
+
+            _islandReveal = card.gameObject.AddComponent<HvrStaggeredRevealGroup>();
+            _islandReveal.RegisterItem(_tileLights.transform, 0.036f);
+            _islandReveal.RegisterItem(_tilePassthrough.transform, 0.036f);
+            _islandReveal.RegisterItem(_tileRecline.transform, 0.036f);
+            _islandReveal.RegisterItem(_tileWakeWord.transform, 0.036f);
 
             // 2 Rounded High-Frequency Sliders (ghost-fade panel while dragging!)
             HvrGlassTheme.CreateLabel(card, "LblIslBright", "入眼亮度", new Vector2(-88f, -20f), new Vector2(174f, 24f), 16, TextAnchor.MiddleLeft, HvrGlassTheme.TextSecondary);
@@ -562,8 +582,9 @@ namespace HvrGlass.UI
             HvrGlassTheme.CreateButton(card, "BtnFullClose", string.Empty, HvrIconKind.Close, new Vector2(354f, 224f), new Vector2(38f, 38f), 16, () => Close(), HvrButtonStyle.Borderless);
             HvrGlassTheme.CreateDivider(card, "HdrDiv", new Vector2(0f, 194f), new Vector2(736f, 1f));
 
-            // Left 5-Category Navigation Rail
+            // Left 5-Category Navigation Rail (+ UI Atlas #84 Sliding Tab Indicator behind buttons)
             HvrGlassTheme.CreateDivider(card, "RailDiv", new Vector2(-178f, -24f), new Vector2(1f, 412f));
+            _catIndicator = HvrSlidingPillIndicator.Create(card, "CatSlideIndicator", 23f, null, null, -1);
             AddCategoryButton(card, HvrSettingsCategory.DisplayComfort, "画面与护眼", HvrIconKind.Sun, 148f);
             AddCategoryButton(card, HvrSettingsCategory.ScreenSpace, "屏幕与空间", HvrIconKind.Display, 92f);
             AddCategoryButton(card, HvrSettingsCategory.Stereo3D, "3D 与立体", HvrIconKind.Cinema3D, 36f);
@@ -591,6 +612,7 @@ namespace HvrGlass.UI
                 HvrButtonStyle.Borderless,
                 false,
                 TextAnchor.MiddleLeft);
+            btn.Button.UseExternalSelectionPill = true;
             _catButtons[cat] = btn;
         }
 
