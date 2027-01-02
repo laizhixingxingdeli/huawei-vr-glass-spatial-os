@@ -120,6 +120,29 @@ namespace HvrApps.VrPiano.Editor
 
                 AssertTrue(peak > 0.05f && peak <= 1.0f, $"PianoAudioSynth renders valid stereo chord (peak={peak:F3})");
                 ctrl.Synth.AllNotesOff();
+
+                // 验证伴奏乐队（弦乐垫音 + 贝斯 + 轻鼓）能正常随曲目时间合成非静音音频
+                AssertTrue(ctrl.BackingBand != null && ctrl.BackingBand.BackingEnabled, "PianoBackingBand initialized and enabled");
+                ctrl.BackingBand.SyncToSong(ctrl.Waterfall.CurrentSong, 1.65f, true);
+                float[] backingBuf = new float[1024];
+                ctrl.BackingBand.RenderInterleavedStereo(backingBuf, 2);
+                float backingPeak = 0f;
+                for (int i = 0; i < backingBuf.Length; i++)
+                {
+                    float a = Mathf.Abs(backingBuf[i]);
+                    if (a > backingPeak) backingPeak = a;
+                }
+                AssertTrue(backingPeak > 0.02f && backingPeak <= 1.0f, $"PianoBackingBand renders valid accompaniment (peak={backingPeak:F3})");
+                ctrl.BackingBand.StopBacking();
+
+                // 验证空间钢琴语音指令本地直控（倍速、伴奏开关、点歌）
+                AssertTrue(ctrl.VoiceController != null, "PianoVoiceController initialized");
+                AssertTrue(ctrl.VoiceController.TryHandlePianoLocalCommand("调到0.8倍速") && Mathf.Approximately(ctrl.Waterfall.SpeedMultiplier, 0.8f),
+                    "Voice command sets playback speed to 0.8x");
+                AssertTrue(ctrl.VoiceController.TryHandlePianoLocalCommand("关闭伴奏") && !ctrl.BackingBand.BackingEnabled,
+                    "Voice command disables backing band");
+                AssertTrue(ctrl.VoiceController.TryHandlePianoLocalCommand("打开伴奏") && ctrl.BackingBand.BackingEnabled,
+                    "Voice command re-enables backing band");
             }
             finally
             {

@@ -32,6 +32,7 @@ namespace HvrApps.VrPiano
         private readonly List<ActiveNoteBar> _bars = new List<ActiveNoteBar>(64);
         private PianoKeyboardView _keyboard;
         private PianoAudioSynth _synth;
+        private PianoBackingBand _backingBand;
         private IReadOnlyList<PianoSong> _songs;
         private Transform _highwayRoot;
 
@@ -75,10 +76,11 @@ namespace HvrApps.VrPiano
             }
         }
 
-        public void Initialize(PianoKeyboardView keyboard, PianoAudioSynth synth)
+        public void Initialize(PianoKeyboardView keyboard, PianoAudioSynth synth, PianoBackingBand backingBand = null)
         {
             _keyboard = keyboard;
             _synth = synth;
+            _backingBand = backingBand;
             _songs = PianoSongLibrary.GetAllSongs();
 
             if (_highwayRoot == null)
@@ -145,9 +147,17 @@ namespace HvrApps.VrPiano
             }
         }
 
+        public void SetSpeed(float multiplier)
+        {
+            _speedMultiplier = Mathf.Clamp(Mathf.Round(multiplier * 10f) / 10f, 0.5f, 1.5f);
+            LastJudgement = $"倍速：{_speedMultiplier:0.0}x  ([ 减速 / ] 加速)";
+            LastJudgementColor = new Color(0.50f, 0.92f, 1.0f);
+            JudgementFlashTimer = 0.25f;
+        }
+
         public void AdjustSpeed(float delta)
         {
-            _speedMultiplier = Mathf.Clamp(Mathf.Round((_speedMultiplier + delta) * 10f) / 10f, 0.5f, 1.5f);
+            SetSpeed(_speedMultiplier + delta);
         }
 
         public void SelectSong(int index, bool autoStart = false)
@@ -174,6 +184,7 @@ namespace HvrApps.VrPiano
             {
                 _isPlaying = false;
                 _synth?.AllNotesOff();
+                _backingBand?.StopBacking();
                 LastJudgement = "已暂停 (Enter 继续)";
                 LastJudgementColor = new Color(0.85f, 0.88f, 0.95f);
             }
@@ -219,6 +230,7 @@ namespace HvrApps.VrPiano
             ClearBars();
             _keyboard?.ClearAllGuideLights();
             _synth?.AllNotesOff();
+            _backingBand?.StopBacking();
         }
 
         /// <summary>
@@ -285,7 +297,11 @@ namespace HvrApps.VrPiano
                 JudgementFlashTimer = Mathf.Max(0f, JudgementFlashTimer - Time.deltaTime);
             }
 
-            if (!_isPlaying || CurrentSong == null || Mode == PianoPlayMode.FreePlay) return;
+            if (!_isPlaying || CurrentSong == null || Mode == PianoPlayMode.FreePlay)
+            {
+                _backingBand?.StopBacking();
+                return;
+            }
 
             // 练琴等待模式：若有未按下的音符已落到判定线，暂停时间流动并高亮目标键提示玩家
             _waitingForKey = false;
@@ -308,6 +324,7 @@ namespace HvrApps.VrPiano
                 _songTime += Time.deltaTime * _speedMultiplier;
             }
 
+            _backingBand?.SyncToSong(CurrentSong, _songTime, _isPlaying && !_waitingForKey);
             SpawnUpcomingNotes();
             UpdateActiveBars();
 
@@ -316,6 +333,7 @@ namespace HvrApps.VrPiano
                 _isPlaying = false;
                 _autoDemo = false;
                 _synth?.AllNotesOff();
+                _backingBand?.StopBacking();
                 LastJudgement = $"演奏完成！得分 {Score} · 准确率 {AccuracyPercent:F0}%";
                 LastJudgementColor = new Color(1.0f, 0.88f, 0.35f);
             }

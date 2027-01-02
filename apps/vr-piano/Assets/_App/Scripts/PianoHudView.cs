@@ -100,7 +100,7 @@ namespace HvrApps.VrPiano
 
             _keysText = CreateText(canvasGo.transform, font, "KeysText", new Vector2(0f, -60f), new Vector2(900f, 34f), 22, FontStyle.Bold, new Color(0.45f, 0.96f, 0.82f));
             _helpText = CreateText(canvasGo.transform, font, "HelpText", new Vector2(0f, -98f), new Vector2(920f, 30f), 17, FontStyle.Normal, new Color(0.62f, 0.70f, 0.84f));
-            _helpText.text = "Enter 开始 | ←/→ 切歌 | Tab 模式 | K 切换键位 | Space 延音 | -/= 八度 | [/] 变速 | F9 演示 | F5 重居中 | Home 回主页";
+            _helpText.text = "Enter 开始 | ←/→ 切歌 | Tab 模式 | [/] 调倍速 | F8 伴奏乐队 | K 换键位 | Space 延音 | F9 演示 | Home 回主页";
         }
 
         public void PulseImpact(Color color, float strength = 1.0f)
@@ -113,7 +113,8 @@ namespace HvrApps.VrPiano
         public void Refresh(
             PianoWaterfallEngine waterfall,
             PianoKeyboardInput input,
-            IReadOnlyCollection<int> activeMidiNotes)
+            IReadOnlyCollection<int> activeMidiNotes,
+            bool backingBandEnabled = true)
         {
             if (_headerText == null || waterfall == null || input == null) return;
 
@@ -155,7 +156,8 @@ namespace HvrApps.VrPiano
                 : (waterfall.Mode == PianoPlayMode.WaitPractice ? "练琴等待" : "节奏打歌");
             string songTitle = song != null ? $"{song.Title} ({song.Difficulty})" : "-";
 
-            _headerText.text = $"[{modeLabel}]  {songTitle}   |   速度 {waterfall.SpeedMultiplier:0.0}x";
+            string backingStr = backingBandEnabled ? "伴奏:开(F8)" : "伴奏:关(F8)";
+            _headerText.text = $"[{modeLabel}]  {songTitle}   |   倍速 {waterfall.SpeedMultiplier:0.0}x ([/])   |   {backingStr}";
             _judgeText.text = waterfall.LastJudgement;
             _judgeText.color = waterfall.LastJudgementColor;
 

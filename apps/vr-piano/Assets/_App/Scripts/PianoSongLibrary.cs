@@ -22,16 +22,33 @@ namespace HvrApps.VrPiano
         public string Title { get; }
         public string Difficulty { get; }
         public float Bpm { get; }
+        public int BeatsPerBar { get; }
         public float TotalDurationSec { get; }
         public IReadOnlyList<PianoSongNote> Notes { get; }
+        public IReadOnlyList<BackingChord> Chords { get; }
 
-        public PianoSong(string id, string title, string difficulty, float bpm, List<PianoSongNote> notes)
+        public PianoSong(
+            string id,
+            string title,
+            string difficulty,
+            float bpm,
+            List<PianoSongNote> notes,
+            List<BackingChord> chords = null,
+            int beatsPerBar = 4)
         {
             Id = id;
             Title = title;
             Difficulty = difficulty;
             Bpm = bpm;
+            BeatsPerBar = beatsPerBar;
             Notes = notes;
+            Chords = chords ?? new List<BackingChord>
+            {
+                new BackingChord(48, false),
+                new BackingChord(55, false),
+                new BackingChord(57, true),
+                new BackingChord(53, false)
+            };
             float maxEnd = 2f;
             for (int i = 0; i < notes.Count; i++)
             {
@@ -159,7 +176,14 @@ namespace HvrApps.VrPiano
             Add(A5, 0.5f, F4); Add(E6, 0.5f); Add(D6, 0.5f); Add(C6, 0.5f); Add(A5, 0.5f);
             Add(E6, 0.5f, G4); Add(D6, 0.5f); Add(C6, 0.5f); Add(A5, 0.5f); Add(C6, 0.5f); Add(C6, 2.5f, C4);
 
-            return new PianoSong("qifengle", "起风了 (主歌+副歌 C调)", "★★☆ 热门", bpm, notes);
+            var chords = new List<BackingChord>
+            {
+                new BackingChord(53, false), // F
+                new BackingChord(55, false), // G
+                new BackingChord(52, true),  // Em
+                new BackingChord(57, true)   // Am
+            };
+            return new PianoSong("qifengle", "起风了 (主歌+副歌 C调)", "★★☆ 热门", bpm, notes, chords, beatsPerBar: 4);
         }
 
         private static PianoSong BuildTwinkleStar()
@@ -276,7 +300,18 @@ namespace HvrApps.VrPiano
                 Add(run[i], last ? 2.5f : 0.5f, b);
             }
 
-            return new PianoSong("canon", "卡农 C 调 (Canon)", "★★☆ 经典", bpm, notes);
+            var chords = new List<BackingChord>
+            {
+                new BackingChord(48, false), // C
+                new BackingChord(55, false), // G
+                new BackingChord(57, true),  // Am
+                new BackingChord(52, true),  // Em
+                new BackingChord(53, false), // F
+                new BackingChord(48, false), // C
+                new BackingChord(53, false), // F
+                new BackingChord(55, false)  // G
+            };
+            return new PianoSong("canon", "卡农 C 调 (Canon)", "★★☆ 经典", bpm, notes, chords, beatsPerBar: 4);
         }
 
         private static PianoSong BuildAlwaysWithMe()
@@ -315,7 +350,18 @@ namespace HvrApps.VrPiano
             Add(E5, 2f, E4); Add(C5, 1f);
             Add(D5, 1f, F4); Add(C5, 1f, G4); Add(C5, 3f, C4);
 
-            return new PianoSong("spirited_away", "千与千寻 · 永远同在", "★★☆ 抒情", bpm, notes);
+            var chords = new List<BackingChord>
+            {
+                new BackingChord(48, false), // C
+                new BackingChord(55, false), // G
+                new BackingChord(57, true),  // Am
+                new BackingChord(52, true),  // Em
+                new BackingChord(53, false), // F
+                new BackingChord(48, false), // C
+                new BackingChord(53, false), // F
+                new BackingChord(55, false)  // G
+            };
+            return new PianoSong("spirited_away", "千与千寻 · 永远同在", "★★☆ 抒情", bpm, notes, chords, beatsPerBar: 3);
         }
 
         private static PianoSong BuildMariageDAmour()
@@ -352,7 +398,14 @@ namespace HvrApps.VrPiano
             Add(B4, 1f, E4); Add(E5, 1f);
             Add(A5, 2.5f, A4);
 
-            return new PianoSong("mariage", "梦中的婚礼 (进阶精选)", "★★★ 进阶", bpm, notes);
+            var chords = new List<BackingChord>
+            {
+                new BackingChord(57, true),  // Am
+                new BackingChord(53, false), // F
+                new BackingChord(50, true),  // Dm
+                new BackingChord(52, false)  // E
+            };
+            return new PianoSong("mariage", "梦中的婚礼 (进阶精选)", "★★★ 进阶", bpm, notes, chords, beatsPerBar: 4);
         }
     }
 }

@@ -11,12 +11,14 @@ namespace HvrApps.VrPiano
     public sealed class AppController : MonoBehaviour
     {
         private PianoAudioSynth _synth;
+        private PianoBackingBand _backingBand;
         private PianoKeyboardInput _keyboardInput;
         private PianoStageEnvironment _stageEnv;
         private PianoKeyboardView _keyboardView;
         private PianoVisualEffects _vfx;
         private PianoWaterfallEngine _waterfall;
         private PianoHudView _hudView;
+        private PianoVoiceController _voiceController;
         private Transform _pianoStageRoot;
         private Camera _mainCamera;
 
@@ -25,9 +27,11 @@ namespace HvrApps.VrPiano
         private float _pianoHeightOffset = -0.28f; // 宽幅 1.09m 大钢琴舒适环绕视野
 
         public PianoAudioSynth Synth => _synth;
+        public PianoBackingBand BackingBand => _backingBand;
         public PianoKeyboardInput KeyboardInput => _keyboardInput;
         public PianoKeyboardView KeyboardView => _keyboardView;
         public PianoWaterfallEngine Waterfall => _waterfall;
+        public PianoVoiceController VoiceController => _voiceController;
 
         private void Start()
         {
@@ -52,10 +56,14 @@ namespace HvrApps.VrPiano
             stageGo.transform.SetParent(transform, false);
             _pianoStageRoot = stageGo.transform;
 
-            // 3. 实时 24 复音钢琴音频引擎
+            // 3. 实时 24 复音钢琴音频引擎 + 实时伴奏乐队（弦乐垫音 + 贝斯 + 轻鼓点）
             var synthGo = new GameObject("PianoAudioSynth");
             synthGo.transform.SetParent(_pianoStageRoot, false);
             _synth = synthGo.AddComponent<PianoAudioSynth>();
+
+            var backingGo = new GameObject("PianoBackingBand");
+            backingGo.transform.SetParent(_pianoStageRoot, false);
+            _backingBand = backingGo.AddComponent<PianoBackingBand>();
 
             // 4. 机械键盘输入映射
             var inputGo = new GameObject("PianoKeyboardInput");
@@ -79,13 +87,18 @@ namespace HvrApps.VrPiano
             var wfGo = new GameObject("PianoWaterfallEngine");
             wfGo.transform.SetParent(_pianoStageRoot, false);
             _waterfall = wfGo.AddComponent<PianoWaterfallEngine>();
-            _waterfall.Initialize(_keyboardView, _synth);
+            _waterfall.Initialize(_keyboardView, _synth, _backingBand);
             _waterfall.OnNoteHitFeedback += HandleWaterfallHitFeedback;
 
-            // 7. 空间 HUD
+            // 7. 空间 HUD + 伴随式语音助手
             var hudGo = new GameObject("PianoHudView");
             _hudView = hudGo.AddComponent<PianoHudView>();
             _hudView.BuildHud(_pianoStageRoot);
+
+            var voiceGo = new GameObject("PianoVoiceController");
+            voiceGo.transform.SetParent(transform, false);
+            _voiceController = voiceGo.AddComponent<PianoVoiceController>();
+            _voiceController.Initialize(this);
 
             // 绑定输入事件
             _keyboardInput.OnNotePressed += HandleNotePressed;
@@ -118,7 +131,7 @@ namespace HvrApps.VrPiano
 
             _keyboardInput.PollKeyboard();
             HandleControlShortcuts();
-            _hudView?.Refresh(_waterfall, _keyboardInput, _activeNotes);
+            _hudView?.Refresh(_waterfall, _keyboardInput, _activeNotes, _backingBand != null && _backingBand.BackingEnabled);
         }
 
         private void HandleNotePressed(int midiNote, float velocity)
@@ -194,13 +207,20 @@ namespace HvrApps.VrPiano
             {
                 _waterfall?.SelectSong(_waterfall.SongIndex + 1, autoStart: _waterfall.IsPlaying);
             }
-            else if (Input.GetKeyDown(KeyCode.LeftBracket))
+            else if (Input.GetKeyDown(KeyCode.LeftBracket) || Input.GetKeyDown(KeyCode.KeypadMinus))
             {
                 _waterfall?.AdjustSpeed(-0.1f);
+                _hudView?.PulseImpact(new Color(0.45f, 0.90f, 1.0f), 0.7f);
             }
-            else if (Input.GetKeyDown(KeyCode.RightBracket))
+            else if (Input.GetKeyDown(KeyCode.RightBracket) || Input.GetKeyDown(KeyCode.KeypadPlus))
             {
                 _waterfall?.AdjustSpeed(0.1f);
+                _hudView?.PulseImpact(new Color(0.45f, 0.90f, 1.0f), 0.7f);
+            }
+            else if (Input.GetKeyDown(KeyCode.F8))
+            {
+                _backingBand?.ToggleEnabled();
+                _hudView?.PulseImpact(new Color(0.75f, 0.55f, 1.0f), 0.7f);
             }
             else if (Input.GetKeyDown(KeyCode.F9))
             {
