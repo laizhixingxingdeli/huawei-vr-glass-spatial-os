@@ -5,6 +5,7 @@
     "HvrGlass.Core",
     "HvrGlass.Input",
     "HvrGlass.UI",
+    "HvrGlass.Player",
     "UnityEngine.UI"
   ],
   "includePlatforms": [],

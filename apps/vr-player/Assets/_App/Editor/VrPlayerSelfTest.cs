@@ -1,11 +1,12 @@
 using System;
-using HvrApps.VrPlayer.Media;
-using HvrApps.VrPlayer.Playback;
-using HvrApps.VrPlayer.Playback.Adapters;
-using HvrApps.VrPlayer.Projection;
-using HvrApps.VrPlayer.UI;
 using HvrGlass.Core;
 using HvrGlass.Input;
+using HvrGlass.Player;
+using HvrGlass.Player.Media;
+using HvrGlass.Player.Playback;
+using HvrGlass.Player.Playback.Adapters;
+using HvrGlass.Player.Projection;
+using HvrGlass.Player.UI;
 using HvrGlass.UI;
 using UnityEditor;
 using UnityEngine;
@@ -107,9 +108,10 @@ namespace HvrApps.VrPlayer.Editor
             {
                 var rig = sandbox.AddComponent<VrVideoProjectionRig>();
                 rig.SetEnvironmentTheme(HvrEnvironmentTheme.DarkCinemaGlow);
-                var ctrl = sandbox.AddComponent<AppController>();
+                var shell = sandbox.AddComponent<AppController>();
+                var ctrl = shell.EnsureSession();
                 var snap = ((IHvrControlCenterHost)ctrl).CaptureControlCenterSnapshot();
-                AssertTrue(snap.IsPlayerContext, "AppController constructs and reports player context");
+                AssertTrue(snap.IsPlayerContext, "Thin shell AppController attaches HvrCinemaPlayerController and reports player context");
 
                 var controlBar = sandbox.AddComponent<VrPlayerControlBar>();
                 var backend = VrVideoBackendFactory.Create(VrVideoBackendKind.UnityNative, sandbox.transform);
