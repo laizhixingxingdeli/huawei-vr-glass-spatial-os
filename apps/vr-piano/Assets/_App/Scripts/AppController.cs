@@ -189,7 +189,7 @@ namespace HvrApps.VrPiano
                 _pianoDistance = Mathf.Clamp(_pianoDistance - 0.06f, 0.45f, 1.35f);
                 RecenterStageToHead();
             }
-            else if (Input.GetKeyDown(KeyCode.Escape))
+            else if (Input.GetKeyDown(KeyCode.Home) || Input.GetKeyDown(KeyCode.Escape))
             {
                 Application.Quit();
             }

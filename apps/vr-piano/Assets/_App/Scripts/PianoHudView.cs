@@ -48,7 +48,7 @@ namespace HvrApps.VrPiano
             _keysText = CreateText(canvasGo.transform, font, "KeysText", new Vector2(0f, -58f), new Vector2(820f, 34f), 22, FontStyle.Bold, new Color(0.45f, 0.95f, 0.82f));
             _helpText = CreateText(canvasGo.transform, font, "HelpText", new Vector2(0f, -96f), new Vector2(820f, 32f), 17, FontStyle.Normal, new Color(0.60f, 0.68f, 0.82f));
 
-            _helpText.text = "Enter 开始/暂停 | ←/→ 切歌 | Tab 自由/打歌/等待 | Space 延音 | -/= 升降八度 | [/] 变速 | F9 演示 | F5/中键 重居中";
+            _helpText.text = "Enter 开始/暂停 | ←/→ 切歌 | Tab 模式 | Space 延音 | -/= 八度 | [/] 变速 | F9 演示 | F5 重居中 | Home/Esc 回主页";
         }
 
         public void Refresh(
