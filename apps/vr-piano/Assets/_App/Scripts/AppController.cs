@@ -14,14 +14,15 @@ namespace HvrApps.VrPiano
         private PianoKeyboardInput _keyboardInput;
         private PianoStageEnvironment _stageEnv;
         private PianoKeyboardView _keyboardView;
+        private PianoVisualEffects _vfx;
         private PianoWaterfallEngine _waterfall;
         private PianoHudView _hudView;
         private Transform _pianoStageRoot;
         private Camera _mainCamera;
 
         private readonly SortedSet<int> _activeNotes = new SortedSet<int>();
-        private float _pianoDistance = 0.88f;
-        private float _pianoHeightOffset = -0.26f; // 舒适视野下方，白键键帽完整可见
+        private float _pianoDistance = 0.96f;
+        private float _pianoHeightOffset = -0.28f; // 宽幅 1.09m 大钢琴舒适环绕视野
 
         public PianoAudioSynth Synth => _synth;
         public PianoKeyboardInput KeyboardInput => _keyboardInput;
@@ -61,19 +62,25 @@ namespace HvrApps.VrPiano
             inputGo.transform.SetParent(_pianoStageRoot, false);
             _keyboardInput = inputGo.AddComponent<PianoKeyboardInput>();
 
-            // 5. 3D 25 键钢琴键床
+            // 5. 3D 36 键宽幅钢琴键床 + 粒子与均衡器动效
             var kbGo = new GameObject("PianoKeyboard3D");
             kbGo.transform.SetParent(_pianoStageRoot, false);
             // 微微向玩家倾斜 18°，让白键与黑键键帽字母在 CV10 甜区中全部一览无余
             kbGo.transform.localRotation = Quaternion.Euler(-18f, 0f, 0f);
             _keyboardView = kbGo.AddComponent<PianoKeyboardView>();
-            _keyboardView.BuildKeyboard(_keyboardInput.BaseMidi);
+            _keyboardView.BuildKeyboard(_keyboardInput.BaseMidi, _keyboardInput.LayoutMode);
+
+            var vfxGo = new GameObject("PianoVisualEffects");
+            vfxGo.transform.SetParent(_pianoStageRoot, false);
+            _vfx = vfxGo.AddComponent<PianoVisualEffects>();
+            _vfx.Initialize(kbGo.transform, _keyboardView.TotalWidth, _keyboardView.HitLineY, _keyboardView.HitLineZ);
 
             // 6. 3D 音符瀑布流与判定引擎
             var wfGo = new GameObject("PianoWaterfallEngine");
             wfGo.transform.SetParent(_pianoStageRoot, false);
             _waterfall = wfGo.AddComponent<PianoWaterfallEngine>();
             _waterfall.Initialize(_keyboardView, _synth);
+            _waterfall.OnNoteHitFeedback += HandleWaterfallHitFeedback;
 
             // 7. 空间 HUD
             var hudGo = new GameObject("PianoHudView");
@@ -85,17 +92,23 @@ namespace HvrApps.VrPiano
             _keyboardInput.OnNoteReleased += HandleNoteReleased;
             _keyboardInput.OnSustainChanged += HandleSustainChanged;
             _keyboardInput.OnOctaveShiftChanged += HandleOctaveShiftChanged;
+            _keyboardInput.OnLayoutModeChanged += HandleLayoutModeChanged;
         }
 
         private void OnDestroy()
         {
             HvrUnifiedInputManager.SuppressKeyboardSelect = false;
+            if (_waterfall != null)
+            {
+                _waterfall.OnNoteHitFeedback -= HandleWaterfallHitFeedback;
+            }
             if (_keyboardInput != null)
             {
                 _keyboardInput.OnNotePressed -= HandleNotePressed;
                 _keyboardInput.OnNoteReleased -= HandleNoteReleased;
                 _keyboardInput.OnSustainChanged -= HandleSustainChanged;
                 _keyboardInput.OnOctaveShiftChanged -= HandleOctaveShiftChanged;
+                _keyboardInput.OnLayoutModeChanged -= HandleLayoutModeChanged;
             }
         }
 
@@ -114,6 +127,27 @@ namespace HvrApps.VrPiano
             _synth?.NoteOn(midiNote, velocity);
             _keyboardView?.SetKeyPressed(midiNote, true);
             _waterfall?.NotifyPlayerKeyPressed(midiNote);
+
+            if (_keyboardView != null && _keyboardView.TryGetKeyByMidi(midiNote, out PianoKeyVisual keyVis))
+            {
+                _vfx?.TriggerKeyImpact(keyVis.TopCenterLocal, keyVis.PressedColor, 0.85f, keyVis.WhiteColumnIndex);
+                _keyboardView.PulseHitRail(keyVis.PressedColor, 0.72f);
+                _stageEnv?.PulseStage(0.45f, keyVis.PressedColor);
+                _hudView?.PulseImpact(keyVis.PressedColor, 0.45f);
+            }
+        }
+
+        private void HandleWaterfallHitFeedback(int midiNote, float intensity, Color color, bool isPerfect)
+        {
+            if (_keyboardView != null && _keyboardView.TryGetKeyByMidi(midiNote, out PianoKeyVisual keyVis))
+            {
+                _vfx?.TriggerKeyImpact(keyVis.TopCenterLocal, color, intensity, keyVis.WhiteColumnIndex);
+                _keyboardView.PulseHitRail(color, isPerfect ? 1.0f : 0.75f);
+            }
+            _stageEnv?.PulseStage(isPerfect ? 0.92f : 0.60f, color);
+            _stageEnv?.SetComboIntensity(_waterfall?.Combo ?? 0);
+            _vfx?.SetComboIntensity(_waterfall?.Combo ?? 0);
+            _hudView?.PulseImpact(color, isPerfect ? 1.15f : 0.75f);
         }
 
         private void HandleNoteReleased(int midiNote)
@@ -133,6 +167,13 @@ namespace HvrApps.VrPiano
             _activeNotes.Clear();
             _synth?.AllNotesOff();
             _keyboardView?.SetBaseMidi(_keyboardInput.BaseMidi);
+        }
+
+        private void HandleLayoutModeChanged(PianoKeyLayoutMode mode)
+        {
+            _activeNotes.Clear();
+            _synth?.AllNotesOff();
+            _keyboardView?.RefreshKeycapLabels(mode);
         }
 
         private void HandleControlShortcuts()

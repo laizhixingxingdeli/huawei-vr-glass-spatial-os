@@ -92,8 +92,14 @@ namespace HvrApps.VrPiano.Editor
                 AppController ctrl = sandbox.AddComponent<AppController>();
                 ctrl.InitializeModules();
 
-                AssertTrue(ctrl.KeyboardView != null && ctrl.KeyboardView.KeysByOffset.Count == 25,
-                    "3D PianoKeyboardView builds all 25 keys (C4..C6)");
+                AssertTrue(ctrl.KeyboardView != null && ctrl.KeyboardView.KeysByOffset.Count == 36,
+                    "3D PianoKeyboardView builds all 36 keys (C4..B6)");
+                AssertTrue(PianoKeyboardInput.GetKeycapLabelForOffset(12, PianoKeyLayoutMode.ThreeRowWhite) == "A",
+                    "ThreeRowWhite maps C5 to home-row A");
+                AssertTrue(PianoKeyboardInput.GetKeycapLabelForOffset(13, PianoKeyLayoutMode.ThreeRowWhite) == "^A",
+                    "ThreeRowWhite maps C#5 to Shift+A (^A)");
+                AssertTrue(PianoKeyboardInput.GetKeycapLabelForOffset(12, PianoKeyLayoutMode.DawChromatic) == "Q",
+                    "DawChromatic maps C5 to Q");
                 AssertTrue(ctrl.Waterfall != null && ctrl.Waterfall.SongCount >= 5,
                     "PianoWaterfallEngine initializes with built-in songs");
 

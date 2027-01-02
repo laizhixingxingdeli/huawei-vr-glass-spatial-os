@@ -43,6 +43,8 @@ namespace HvrApps.VrPiano
         private bool _autoDemo;
         private bool _waitingForKey;
 
+        public event System.Action<int, float, Color, bool> OnNoteHitFeedback;
+
         public PianoPlayMode Mode { get; private set; } = PianoPlayMode.RhythmGame;
         public PianoSong CurrentSong => _songs != null && _songs.Count > 0 ? _songs[_songIndex] : null;
         public int SongIndex => _songIndex;
@@ -260,6 +262,7 @@ namespace HvrApps.VrPiano
                 LastJudgementColor = new Color(1.0f, 0.85f, 0.24f);
                 JudgementFlashTimer = 0.35f;
                 _keyboard?.TriggerHitFlash(midiNote, 1.0f);
+                OnNoteHitFeedback?.Invoke(midiNote, 1.35f, new Color(1.0f, 0.86f, 0.25f, 1f), true);
             }
             else
             {
@@ -271,6 +274,7 @@ namespace HvrApps.VrPiano
                 LastJudgementColor = new Color(0.32f, 0.92f, 1.0f);
                 JudgementFlashTimer = 0.28f;
                 _keyboard?.TriggerHitFlash(midiNote, 0.65f);
+                OnNoteHitFeedback?.Invoke(midiNote, 0.92f, new Color(0.32f, 0.92f, 1.0f, 1f), false);
             }
         }
 
@@ -342,10 +346,12 @@ namespace HvrApps.VrPiano
                 if (col != null) Destroy(col);
 
                 Color baseColor = keyVis.IsBlack
-                    ? new Color(0.66f, 0.42f, 1.0f, 0.92f)
+                    ? new Color(0.76f, 0.44f, 1.0f, 0.92f)
                     : (keyVis.SemitoneOffset < 12
-                        ? new Color(0.18f, 0.82f, 1.0f, 0.90f)
-                        : new Color(1.0f, 0.76f, 0.24f, 0.90f));
+                        ? new Color(0.18f, 0.80f, 1.0f, 0.90f)
+                        : (keyVis.SemitoneOffset < 24
+                            ? new Color(0.28f, 0.94f, 0.68f, 0.90f)
+                            : new Color(1.0f, 0.78f, 0.24f, 0.90f)));
 
                 Renderer rend = barGo.GetComponent<Renderer>();
                 if (rend != null)
@@ -388,7 +394,7 @@ namespace HvrApps.VrPiano
                     _keyboard.SetGuideLight(bar.Note.MidiNote, true);
                 }
 
-                // 自动演示模式：到点自动按琴键发声
+                // 自动演示模式：到点自动按琴键发声并触发完整星火/舞台律动反馈
                 if (_autoDemo)
                 {
                     if (!bar.AutoTriggered && _songTime >= bar.Note.TimeSec)
@@ -397,7 +403,8 @@ namespace HvrApps.VrPiano
                         bar.Judged = true;
                         _synth?.NoteOn(bar.Note.MidiNote, 0.84f);
                         _keyboard.SetKeyPressed(bar.Note.MidiNote, true);
-                        _keyboard.TriggerHitFlash(bar.Note.MidiNote, 0.85f);
+                        _keyboard.TriggerHitFlash(bar.Note.MidiNote, 0.95f);
+                        OnNoteHitFeedback?.Invoke(bar.Note.MidiNote, 1.15f, keyVis.PressedColor, true);
                     }
                     if (bar.AutoTriggered && !bar.AutoReleased && _songTime >= bar.Note.TimeSec + bar.Note.DurationSec)
                     {
@@ -438,7 +445,7 @@ namespace HvrApps.VrPiano
             back.name = "HighwayBackdrop";
             back.transform.SetParent(_highwayRoot, false);
             back.transform.localPosition = new Vector3(0f, HighwayHeight * 0.5f, 0.015f);
-            back.transform.localScale = new Vector3(totalWidth + 0.04f, HighwayHeight, 1f);
+            back.transform.localScale = new Vector3(totalWidth + 0.05f, HighwayHeight, 1f);
             Collider col = back.GetComponent<Collider>();
             if (col != null)
             {
@@ -450,8 +457,34 @@ namespace HvrApps.VrPiano
             {
                 r.sharedMaterial = HvrShaderUtils.CreateUnlitTransparentMaterial(
                     "HighwayBgMat",
-                    new Color(0.03f, 0.05f, 0.10f, 0.52f));
+                    new Color(0.025f, 0.045f, 0.095f, 0.52f));
                 r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            }
+
+            // 三八度柔和竖向分区引导线（清晰区分 Z-M / A-J / Q-U 三区）
+            float thirdW = totalWidth / 3f;
+            float[] dividerXs = { -thirdW * 0.5f, thirdW * 0.5f };
+            for (int i = 0; i < dividerXs.Length; i++)
+            {
+                GameObject div = GameObject.CreatePrimitive(PrimitiveType.Quad);
+                div.name = $"OctaveDivider_{i}";
+                div.transform.SetParent(_highwayRoot, false);
+                div.transform.localPosition = new Vector3(dividerXs[i], HighwayHeight * 0.5f, 0.012f);
+                div.transform.localScale = new Vector3(0.004f, HighwayHeight, 1f);
+                Collider dc = div.GetComponent<Collider>();
+                if (dc != null)
+                {
+                    if (Application.isPlaying) Destroy(dc);
+                    else DestroyImmediate(dc);
+                }
+                Renderer dr = div.GetComponent<Renderer>();
+                if (dr != null)
+                {
+                    dr.sharedMaterial = HvrShaderUtils.CreateUnlitTransparentMaterial(
+                        $"OctDivMat_{i}",
+                        new Color(0.45f, 0.80f, 1.0f, 0.36f));
+                    dr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                }
             }
         }
 

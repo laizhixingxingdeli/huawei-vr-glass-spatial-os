@@ -50,7 +50,7 @@ Write-Host " [HVR空间钢琴] 自研 OpenXR 90Hz 直连模式（机械键盘弹
 Write-Host "============================================================" -ForegroundColor Cyan
 Write-Host "  OpenXR Runtime : $RuntimeJson"
 Write-Host "  CompositorMode : $CompositorMode"
-Write-Host "  快捷键：Z-M / Q-I 弹奏 | Space 延音 | Enter 开始 | ←/→ 切歌 | Tab 换模式 | F9 演示 | F5 重居中"
+Write-Host "  快捷键：Z-M/A-J/Q-U 弹奏(Shift黑键) | K 换键位 | Space 延音 | Enter 开始 | ←/→ 切歌 | Tab 换模式 | F9 演示 | Home 回主页"
 
 $argList = @("-screen-fullscreen", "0", "-screen-width", "1280", "-screen-height", "720")
 Start-Process -FilePath $PianoExe -ArgumentList $argList -WorkingDirectory (Split-Path -Parent $PianoExe)

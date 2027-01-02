@@ -1,15 +1,38 @@
+using System.Collections.Generic;
 using HvrGlass.Core;
 using UnityEngine;
 
 namespace HvrApps.VrPiano
 {
     /// <summary>
-    /// 暗夜星空音乐厅舞台：低眩光深空背景、柔光舞台地面、两侧氛围光柱与星空粒子点缀。
-    /// 专为 CV10 短焦 Fast-LCD 高对比护眼观感调优。
+    /// 暗夜星空音乐厅舞台：低眩光深空背景、柔光舞台地面、声光联动霓虹光柱与随连击加速的星空点阵。
     /// </summary>
     public sealed class PianoStageEnvironment : MonoBehaviour
     {
+        private sealed class AuraPillar
+        {
+            public Transform Tf;
+            public Renderer Rend;
+            public Color BaseColor;
+            public float BaseRadius;
+        }
+
+        private readonly List<AuraPillar> _pillars = new List<AuraPillar>(6);
         private Transform _starRoot;
+        private float _stagePulse;
+        private float _comboFactor;
+        private Color _pulseColor = new Color(0.25f, 0.85f, 1.0f, 1f);
+
+        public void PulseStage(float amount, Color accentColor)
+        {
+            _stagePulse = Mathf.Clamp01(Mathf.Max(_stagePulse, amount));
+            _pulseColor = accentColor;
+        }
+
+        public void SetComboIntensity(int combo)
+        {
+            _comboFactor = Mathf.Clamp01(combo / 25f);
+        }
 
         public void BuildEnvironment()
         {
@@ -109,9 +132,26 @@ namespace HvrApps.VrPiano
 
         private void Update()
         {
+            float dt = Time.deltaTime;
+            _stagePulse = Mathf.MoveTowards(_stagePulse, 0f, dt * 2.4f);
+
             if (_starRoot != null)
             {
-                _starRoot.Rotate(Vector3.up, Time.deltaTime * 0.35f, Space.World);
+                float rotSpeed = 0.45f + _stagePulse * 1.4f + _comboFactor * 1.2f;
+                _starRoot.Rotate(Vector3.up, dt * rotSpeed, Space.World);
+            }
+
+            float breath = 0.5f + 0.5f * Mathf.Sin(Time.time * 2.1f);
+            for (int i = 0; i < _pillars.Count; i++)
+            {
+                AuraPillar p = _pillars[i];
+                if (p.Tf == null || p.Rend == null) continue;
+                float radius = p.BaseRadius * (1f + 0.12f * breath + 0.65f * _stagePulse);
+                p.Tf.localScale = new Vector3(radius, 2.35f + _stagePulse * 0.25f, radius);
+
+                Color c = Color.Lerp(p.BaseColor, Color.Lerp(_pulseColor, Color.white, 0.25f), _stagePulse * 0.68f);
+                c.a = Mathf.Clamp01(p.BaseColor.a + _stagePulse * 0.38f + _comboFactor * 0.15f);
+                p.Rend.material.color = c;
             }
         }
 
@@ -121,9 +161,22 @@ namespace HvrApps.VrPiano
             pillar.name = "ConcertAuraPillar";
             pillar.transform.SetParent(transform, false);
             pillar.transform.localPosition = pos;
-            pillar.transform.localScale = new Vector3(0.055f, 2.2f, 0.055f);
+            pillar.transform.localScale = new Vector3(0.06f, 2.35f, 0.06f);
             DestroyCollider(pillar);
-            ApplyUnlitColor(pillar, color);
+            Renderer r = pillar.GetComponent<Renderer>();
+            if (r != null)
+            {
+                r.material = CreateUnlitMat("StageGlow", color);
+                r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                r.receiveShadows = false;
+                _pillars.Add(new AuraPillar
+                {
+                    Tf = pillar.transform,
+                    Rend = r,
+                    BaseColor = color,
+                    BaseRadius = 0.06f
+                });
+            }
         }
 
         private static void ApplyStandardMaterial(GameObject go, Color color, float smoothness)
