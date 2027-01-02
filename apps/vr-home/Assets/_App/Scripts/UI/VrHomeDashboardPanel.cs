@@ -35,11 +35,14 @@ namespace HvrApps.VrHome.UI
 
         private HvrSweetSpotCanvasFollow _sweetSpotFollow;
         private HvrCanvasFader _fader;
+        private HvrStaggeredRevealGroup _homeReveal;
         private VrHomeTab _activeTab = VrHomeTab.AppsHome;
 
         // Air-floating Top Bar (no heavy box!)
         private Text _clockText;
         private Image _statusDotImg;
+        private RectTransform _statusPulseRingRt;
+        private Image _statusPulseRingImg;
         private Text _statusChipText;
         private HvrGlassTheme.GlassButtonRefs _btnTopVoice;
         private HvrGlassTheme.GlassButtonRefs _btnTopPassthrough;
@@ -48,8 +51,10 @@ namespace HvrApps.VrHome.UI
         // Continue Watching Strip
         private Transform _recentStripContainer;
 
-        // Transient minimal footer toast (hidden unless active)
+        // Transient minimal footer toast (smooth fade + upward slide, UI Atlas #69)
         private GameObject _toastPillGo;
+        private RectTransform _toastPillRt;
+        private HvrCanvasFader _toastFader;
         private Text _toastText;
         private float _toastTimer;
         private float _uiRefreshTimer;
@@ -69,6 +74,7 @@ namespace HvrApps.VrHome.UI
 
         public void SetDashboardVisible(bool visible, bool immediate = false)
         {
+            bool wasShown = _fader != null && _fader.IsShown;
             if (_fader != null)
             {
                 _fader.SetVisible(visible, immediate);
@@ -78,9 +84,11 @@ namespace HvrApps.VrHome.UI
                 _sweetSpotFollow.gameObject.SetActive(visible);
             }
 
-            if (visible && _sweetSpotFollow != null)
+            if (visible)
             {
-                _sweetSpotFollow.SnapToViewImmediate();
+                if (_sweetSpotFollow != null) _sweetSpotFollow.SnapToViewImmediate();
+                if (immediate) _homeReveal?.RevealImmediate();
+                else if (!wasShown) _homeReveal?.PlayReveal(0.26f);
             }
         }
 
@@ -142,8 +150,17 @@ namespace HvrApps.VrHome.UI
             if (_toastPillGo == null || _toastText == null) return;
             _toastText.text = message ?? string.Empty;
             _toastText.color = isError ? HvrGlassTheme.StatusDanger : HvrGlassTheme.TextPrimary;
-            _toastPillGo.SetActive(!string.IsNullOrEmpty(message));
-            _toastTimer = durationSec;
+            bool show = !string.IsNullOrEmpty(message);
+            if (_toastFader != null)
+            {
+                if (show && _toastPillRt != null) _toastPillRt.anchoredPosition = new Vector2(0f, -292f);
+                _toastFader.SetVisible(show);
+            }
+            else
+            {
+                _toastPillGo.SetActive(show);
+            }
+            _toastTimer = show ? durationSec : 0f;
         }
 
         private void Update()
@@ -153,10 +170,28 @@ namespace HvrApps.VrHome.UI
             if (_toastTimer > 0f)
             {
                 _toastTimer -= dt;
-                if (_toastTimer <= 0f && _toastPillGo != null)
+                if (_toastPillRt != null)
                 {
-                    _toastPillGo.SetActive(false);
+                    Vector2 targetPos = new Vector2(0f, -278f);
+                    _toastPillRt.anchoredPosition = Vector2.Lerp(_toastPillRt.anchoredPosition, targetPos, 1f - Mathf.Exp(-16f * dt));
                 }
+                if (_toastTimer <= 0f)
+                {
+                    if (_toastFader != null) _toastFader.SetVisible(false);
+                    else if (_toastPillGo != null) _toastPillGo.SetActive(false);
+                }
+            }
+
+            // UI Atlas #12 Pulse Animation on live tracking status dot (2.2s gentle heartbeat)
+            if (_statusPulseRingRt != null && _statusPulseRingImg != null && _statusDotImg != null && (_fader == null || _fader.IsShown))
+            {
+                float phase = Mathf.Repeat(Time.unscaledTime / 2.2f, 1f);
+                float ease = 1f - (1f - phase) * (1f - phase);
+                float scale = Mathf.Lerp(1.0f, 2.35f, ease);
+                _statusPulseRingRt.localScale = new Vector3(scale, scale, 1f);
+                Color ringCol = _statusDotImg.color;
+                ringCol.a = (1f - phase) * (1f - phase) * 0.48f;
+                _statusPulseRingImg.color = ringCol;
             }
 
             _uiRefreshTimer += dt;
@@ -223,6 +258,7 @@ namespace HvrApps.VrHome.UI
 
             _fader = canvasGo.AddComponent<HvrCanvasFader>();
             _fader.EnsureInit(rt, disableWhenHidden: true);
+            _homeReveal = canvasGo.AddComponent<HvrStaggeredRevealGroup>();
 
             // 1. Air-floating Top Bar (ZERO outer box — pure floating clock + status dot + 3 circular glass pills!)
             BuildAirFloatingTopBar(rt);
@@ -233,15 +269,18 @@ namespace HvrApps.VrHome.UI
             // 3. Bottom Continue Watching Filmstrip Row
             BuildContinueWatchingSection(rt);
 
-            // 4. Minimal Floating Toast Pill (hidden until needed)
+            // 4. Minimal Floating Toast Pill (smooth fade + upward glide)
             RectTransform toastRt = HvrGlassTheme.CreateGlassPanel(
                 rt, "HomeToastPill", new Vector2(0f, -278f), new Vector2(640f, 40f), 20f,
                 HvrGlassTheme.GlassBaseElevated, HvrGlassTheme.GlassRimHighlight, false);
             _toastText = HvrGlassTheme.CreateLabel(
                 toastRt, "ToastLabel", string.Empty, Vector2.zero, new Vector2(600f, 32f),
                 17, TextAnchor.MiddleCenter, HvrGlassTheme.TextPrimary);
+            _toastPillRt = toastRt;
             _toastPillGo = toastRt.gameObject;
-            _toastPillGo.SetActive(false);
+            _toastFader = _toastPillGo.AddComponent<HvrCanvasFader>();
+            _toastFader.EnsureInit(toastRt, disableWhenHidden: true);
+            _toastFader.SetVisible(false, immediate: true);
         }
 
         private void BuildAirFloatingTopBar(Transform parent)
@@ -255,6 +294,17 @@ namespace HvrApps.VrHome.UI
             RectTransform chip = HvrGlassTheme.CreateGlassPanel(
                 parent, "StatusChip", new Vector2(-282f, 258f), new Vector2(168f, 34f), 17f,
                 new Color(1f, 1f, 1f, 0.055f), new Color(1f, 1f, 1f, 0.10f), false);
+
+            // Outer subtle pulse ring behind status dot (UI Atlas #12 Pulse Animation)
+            var pulseGo = new GameObject("DotPulseRing");
+            pulseGo.transform.SetParent(chip, false);
+            _statusPulseRingRt = pulseGo.AddComponent<RectTransform>();
+            _statusPulseRingRt.anchoredPosition = new Vector2(-64f, 0f);
+            _statusPulseRingRt.sizeDelta = new Vector2(9f, 9f);
+            _statusPulseRingImg = pulseGo.AddComponent<Image>();
+            _statusPulseRingImg.color = new Color(0.204f, 0.827f, 0.600f, 0.45f);
+            _statusPulseRingImg.raycastTarget = false;
+            pulseGo.AddComponent<HvrGlassGraphic>().Configure(HvrGlassTheme.StatusEmerald, 4.5f, Color.clear, 0f);
 
             var dotGo = new GameObject("Dot");
             dotGo.transform.SetParent(chip, false);
@@ -384,6 +434,11 @@ namespace HvrApps.VrHome.UI
 
             RectTransform dkIconBox = HvrGlassTheme.CreateGlassPanel(dkRt, "IconDeskBox", new Vector2(174f, 0f), new Vector2(54f, 54f), 16f, new Color(1f, 1f, 1f, 0.08f), HvrGlassTheme.GlassRimHighlight, false);
             HvrGlassTheme.CreateIcon(dkIconBox, "IcoDesk", HvrIconKind.Desktop, Vector2.zero, 28f, HvrGlassTheme.TextPrimary);
+
+            // Register main Bento cards for UI Atlas #58 Staggered Reveal choreography
+            _homeReveal?.RegisterItem(heroRt, 0.045f);
+            _homeReveal?.RegisterItem(plRt, 0.045f);
+            _homeReveal?.RegisterItem(dkRt, 0.045f);
         }
 
         private void BuildContinueWatchingSection(Transform parent)
@@ -411,6 +466,7 @@ namespace HvrApps.VrHome.UI
             stripRt.anchoredPosition = new Vector2(0f, -190f);
             stripRt.sizeDelta = new Vector2(1000f, 118f);
             _recentStripContainer = stripRt;
+            _homeReveal?.RegisterItem(stripRt, 0.045f);
         }
 
         private void RebuildContinueWatchingStrip()
