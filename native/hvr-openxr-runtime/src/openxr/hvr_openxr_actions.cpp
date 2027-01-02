@@ -126,10 +126,10 @@ bool EvalBooleanBinding(const HvrControllerState& ctrl, const std::string& path_
     }
     if (path_str.find("/input/trigger/") != std::string::npos ||
         path_str.find("/input/select/") != std::string::npos) {
-        return (ctrl.trigger > 0.55f) || ((ctrl.buttons_mask & HVR_BTN_TRIG_CLICK) != 0);
+        return ((ctrl.buttons_mask & HVR_BTN_TRIG_CLICK) != 0) || (ctrl.trigger >= 0.45f);
     }
     if (path_str.find("/input/squeeze/") != std::string::npos) {
-        return (ctrl.grip > 0.55f) || ((ctrl.buttons_mask & HVR_BTN_GRIP_CLICK) != 0);
+        return ((ctrl.buttons_mask & HVR_BTN_GRIP_CLICK) != 0) || (ctrl.grip >= 0.45f);
     }
     return false;
 }
@@ -368,9 +368,9 @@ XrResult XRAPI_CALL hvr_xrGetActionStateBoolean(
         if (ctrl.connected) {
             any_active = true;
             if (act->name.find("trigger") != std::string::npos || act->name.find("select") != std::string::npos) {
-                cur_val = (ctrl.trigger > 0.55f || (ctrl.buttons_mask & HVR_BTN_TRIG_CLICK));
+                cur_val = (ctrl.trigger >= 0.45f || (ctrl.buttons_mask & HVR_BTN_TRIG_CLICK));
             } else if (act->name.find("grip") != std::string::npos || act->name.find("squeeze") != std::string::npos) {
-                cur_val = (ctrl.grip > 0.55f || (ctrl.buttons_mask & HVR_BTN_GRIP_CLICK));
+                cur_val = (ctrl.grip >= 0.45f || (ctrl.buttons_mask & HVR_BTN_GRIP_CLICK));
             } else if (act->name.find("menu") != std::string::npos || act->name.find("system") != std::string::npos) {
                 cur_val = (ctrl.buttons_mask & HVR_BTN_MENU) != 0;
             } else if (act->name.find("primary") != std::string::npos) {

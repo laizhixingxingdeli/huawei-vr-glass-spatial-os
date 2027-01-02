@@ -6,7 +6,7 @@
 - `non-hijack-raw-mouse`：基于 `hvr_raw_mouse.dll`（Win32 `WM_INPUT`）读取全局原始鼠标位移、按键与滚轮，默认不锁死也不抢占 Windows 桌面光标焦点。
 - `middle-button-protocol`：全系统统一鼠标中键协议——**短按（< 0.42s）**显隐 UI/播控栏，**长按（≥ 0.42s）**三维重居中/吸天花板；**原生右键 100% 释放**给网页与电脑桌面菜单（在播放器抽屉打开时右键可关闭抽屉）。
 - `mouse-side-buttons`：鼠标侧键 4 一键唤起语音，侧键 5 一键切换实景透视；滚轮滚动 UI 列表与网页。
-- `controllers-and-haptics`：Par-CG012 6DoF 双手柄（及 3DoF 肘部运动学手柄）射线点击、Grip 抓屏拖移、摇杆滚动/缩放、双光束软键盘打字；硬件震动默认关闭（静音），可在「硬件与标定」面板或 `hvr_hid_protocol.local.json`（`enable_controller_haptics` / `haptics_intensity_scale`）中随时热开关；指向 UI 或上下推摇杆时自动抑制误转视角。
+- `controllers-and-haptics`：Par-CG012 6DoF 双手柄（及 3DoF 肘部运动学手柄）射线点击（4 档扳机迟滞触发 + 2D 巨幕点击锁点防抖，避免悬空扣扳机手抖被网页吞掉点击）、Grip 抓屏拖移、摇杆滚动/缩放、双光束软键盘打字；硬件震动默认关闭（静音），可在「硬件与标定」面板或 `hvr_hid_protocol.local.json`（`enable_controller_haptics` / `haptics_intensity_scale`）中随时热开关；指向 UI 或上下推摇杆时自动抑制误转视角。
 - `cv10-temple-buttons`：CV10 机身镜腿硬件按键（音量+ / 音量- / 模式键）非独占 HID 监听，支持「音量+ 与 音量- 同时按」及「模式键长按 ≥ 0.55s」触发原生重居中。
 - `bt-remote-and-gaze`：小米蓝牙遥控器（方向键焦点导航、OK 确认、返回键、语音键）与无外设头瞄准星模式。
 

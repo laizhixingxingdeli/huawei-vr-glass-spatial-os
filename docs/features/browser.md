@@ -11,7 +11,7 @@
 
 ## 用户怎么用
 - **打开浏览器**：在 `vr-home` 点击主界面「在线影院」大卡、底部 Dock「影院」图标、按键盘 `2`，或语音说「打开浏览器 / 打开 B 站 / 在 B 站搜流浪地球」。
-- **网页交互**：鼠标左键点击、滚轮滚动、原生右键菜单正常可用；点击网页输入框可弹出 VR 磨砂软键盘（或语音直接输入）；拖动窗口底部抓手调节巨幕位置。
+- **网页交互**：鼠标左键点击、6DoF/3DoF 手柄扳机点击（内置 VR 点击防抖锁点，吸收扣扳机手抖避免误拖拽 B 站视频封面，超过 52px 或长按 0.36s 后平滑切入拖拽）、滚轮/摇杆滚动、原生右键菜单正常可用；点击网页输入框可弹出 VR 磨砂软键盘（或语音直接输入）；拖动窗口底部抓手调节巨幕位置。
 - **送入 3D 影院**：点开具体视频后，点击顶部右侧强调胶囊「3D 影院」，或语音说「用 3D 影院打开 / 进 3D 影院」。
 - **网页深度语音指令**：在列表或播放页说「点开第 3 个视频」「关掉弹幕 / 开启弹幕」「切最高画质」「跳过片头」「往下翻 / 回到顶部」。
 - **退出回主页**：按 `Home`、`Esc` 或点击底部 Dock「主页」。
@@ -31,4 +31,4 @@
 - `%LOCALAPPDATA%\HvrGlass\vr_browser_cookies.txt` 含个人登录态，严禁复制进仓库（`.gitignore` 已屏蔽 `*cookies*.txt`）。
 - 网页文本框聚焦时会启用 `SuppressKeyboardSelect`，屏蔽单字母快捷键以免打字误触发系统动作；按 `Esc` 或点击网页空白处可失焦恢复。
 
-相关代码：`native/hvr-vr-browser/src/hvr_vr_browser.cpp`、`apps/vr-home/Assets/_App/Scripts/Browser/VrEmbeddedBrowserScreen.cs`
+相关代码：`native/hvr-vr-browser/src/hvr_vr_browser.cpp`、`apps/vr-home/Assets/_App/Scripts/Browser/VrEmbeddedBrowserScreen.cs`、`packages/com.hvrglass.input/Runtime/Interaction/HvrSurfaceClickStabilizer.cs`

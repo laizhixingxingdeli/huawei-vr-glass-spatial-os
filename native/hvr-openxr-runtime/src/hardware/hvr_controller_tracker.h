@@ -135,6 +135,8 @@ private:
         uint32_t buttons_mask = 0;
         float trigger = 0.0f;
         float grip = 0.0f;
+        bool trigger_clicked = false;
+        bool grip_clicked = false;
         float thumbstick_x = 0.0f;
         float thumbstick_y = 0.0f;
 

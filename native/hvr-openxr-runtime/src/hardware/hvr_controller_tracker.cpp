@@ -202,8 +202,10 @@ bool HvrControllerTracker::DecodeParCg012Report(
         hd.battery_percent = std::min<uint8_t>(base[24], 100u);
         hd.trigger = std::clamp(static_cast<float>(ReadI16LE(base + 25)) * 0.25f, 0.0f, 1.0f);
         hd.grip    = std::clamp(static_cast<float>(ReadI16LE(base + 27)) * 0.25f, 0.0f, 1.0f);
-        if (hd.trigger > 0.55f) mask |= HVR_BTN_TRIG_CLICK;
-        if (hd.grip > 0.55f)    mask |= HVR_BTN_GRIP_CLICK;
+        // Par-CG012 trigger & grip are 4-step discrete axes (0..4 -> 0.00/0.25/0.50/0.75/1.00);
+        // >= 0.45f lets step 2 (0.50) register crisp light taps while step 1 (0.25) ignores rest touches.
+        if (hd.trigger >= 0.45f) mask |= HVR_BTN_TRIG_CLICK;
+        if (hd.grip >= 0.45f)    mask |= HVR_BTN_GRIP_CLICK;
         hd.buttons_mask = mask;
 
         hd.joy_raw_x = ReadI16LE(base + 29);
@@ -375,9 +377,18 @@ bool HvrControllerTracker::ProcessHidReport(
 
         hs.last_packet_ns = host_ts_ns;
         hs.battery_percent = src.battery_percent;
-        hs.buttons_mask = src.buttons_mask;
         hs.trigger = src.trigger;
         hs.grip = src.grip;
+        // Hysteresis latch for 4-step trigger/grip: press at step >= 2 (0.50), release at step 0 (<= 0.15)
+        if (!hs.trigger_clicked && src.trigger >= 0.45f) hs.trigger_clicked = true;
+        else if (hs.trigger_clicked && src.trigger <= 0.15f) hs.trigger_clicked = false;
+        if (!hs.grip_clicked && src.grip >= 0.45f) hs.grip_clicked = true;
+        else if (hs.grip_clicked && src.grip <= 0.15f) hs.grip_clicked = false;
+
+        uint32_t eff_mask = src.buttons_mask & ~(HVR_BTN_TRIG_CLICK | HVR_BTN_GRIP_CLICK);
+        if (hs.trigger_clicked) eff_mask |= HVR_BTN_TRIG_CLICK;
+        if (hs.grip_clicked)    eff_mask |= HVR_BTN_GRIP_CLICK;
+        hs.buttons_mask = eff_mask;
         UpdateJoystick(hs, src.joy_raw_x, src.joy_raw_y);
 
         if (src.imu_valid) {

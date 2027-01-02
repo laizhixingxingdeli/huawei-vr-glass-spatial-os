@@ -55,6 +55,7 @@ namespace HvrApps.VrHome.Desktop
         private bool _laserMouseEnabled;
         private bool _isActive;
         private bool _hudVisible = true;
+        private HvrSurfaceClickStabilizer _clickStabilizer;
         private bool _wasLaserLeftDown;
         private bool _wasLaserRightDown;
         private int _sizePresetIdx = 1;
@@ -337,6 +338,7 @@ namespace HvrApps.VrHome.Desktop
 
         private void ReleaseInjectedButtons()
         {
+            _clickStabilizer.Reset();
             if (_wasLaserLeftDown)
             {
                 _wasLaserLeftDown = false;
@@ -460,16 +462,35 @@ namespace HvrApps.VrHome.Desktop
             if (_screenCollider.Raycast(ptr.WorldRay, out RaycastHit hit, 12f))
             {
                 Vector2 uv = hit.textureCoord;
-                HvrDesktopCaptureNative.hvr_cap_inject_mouse_move(_capHandle, uv.x, 1.0f - uv.y);
+                float u = Mathf.Clamp01(uv.x);
+                float v = Mathf.Clamp01(1.0f - uv.y);
+                float surfW = _texWidth > 0 ? _texWidth : 1920f;
+                float surfH = _texHeight > 0 ? _texHeight : 1080f;
 
-                if (ptr.SelectDown && !_wasLaserLeftDown)
+                HvrSurfaceClickStabilizer.Actions act = _clickStabilizer.UpdateOnSurface(
+                    u, v,
+                    ptr.SelectDown, ptr.SelectHeld, ptr.SelectUp,
+                    ptr.IsSpatialMouse,
+                    surfW, surfH,
+                    Time.unscaledTime);
+
+                if (act.SendHoverMove)
+                {
+                    HvrDesktopCaptureNative.hvr_cap_inject_mouse_move(_capHandle, act.HoverU, act.HoverV);
+                }
+                if (act.SendLeftDown && !_wasLaserLeftDown)
                 {
                     _wasLaserLeftDown = true;
                     HvrDesktopCaptureNative.hvr_cap_inject_mouse_button(0, 1);
                 }
-                else if (ptr.SelectUp && _wasLaserLeftDown)
+                if (act.SendDragMove)
+                {
+                    HvrDesktopCaptureNative.hvr_cap_inject_mouse_move(_capHandle, act.DragU, act.DragV);
+                }
+                if (act.SendLeftUp && _wasLaserLeftDown)
                 {
                     _wasLaserLeftDown = false;
+                    HvrDesktopCaptureNative.hvr_cap_inject_mouse_move(_capHandle, act.UpU, act.UpV);
                     HvrDesktopCaptureNative.hvr_cap_inject_mouse_button(0, 0);
                 }
 
