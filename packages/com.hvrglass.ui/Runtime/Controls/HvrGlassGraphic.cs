@@ -17,6 +17,13 @@ namespace HvrGlass.UI
         private static readonly int PropHoverUV = Shader.PropertyToID("_HoverUV");
         private static readonly int PropHoverIntensity = Shader.PropertyToID("_HoverIntensity");
         private static readonly int PropHoverColor = Shader.PropertyToID("_HoverColor");
+        private static readonly int PropRippleUV = Shader.PropertyToID("_RippleUV");
+        private static readonly int PropRippleProgress = Shader.PropertyToID("_RippleProgress");
+        private static readonly int PropRippleColor = Shader.PropertyToID("_RippleColor");
+        private static readonly int PropFlowBorderStrength = Shader.PropertyToID("_FlowBorderStrength");
+        private static readonly int PropFlowBorderSpeed = Shader.PropertyToID("_FlowBorderSpeed");
+        private static readonly int PropFlowColorA = Shader.PropertyToID("_FlowColorA");
+        private static readonly int PropFlowColorB = Shader.PropertyToID("_FlowColorB");
         private static readonly int PropAccentGlowColor = Shader.PropertyToID("_AccentGlowColor");
         private static readonly int PropAccentGlowStrength = Shader.PropertyToID("_AccentGlowStrength");
 
@@ -75,6 +82,16 @@ namespace HvrGlass.UI
         private float _targetHoverIntensity;
         private float _currentHoverIntensity;
         private bool _hoverActive;
+
+        private bool _rippleActive;
+        private float _rippleProgress;
+        private float _rippleDuration = 0.28f;
+
+        private float _flowBorderStrength;
+        private float _flowBorderSpeed = 2.0f;
+        private Color _flowColorA = HvrGlassTheme.StatusEmerald;
+        private Color _flowColorB = HvrGlassTheme.AccentPrimary;
+
         private int _nextSizeCheckFrame;
         private Vector2 _lastAppliedSize;
 
@@ -155,6 +172,61 @@ namespace HvrGlass.UI
             if (_currentHoverIntensity > 0.001f) _hoverActive = true;
         }
 
+        /// <summary>
+        /// 触发 UI Atlas #76 点击波纹（纯 Shader 从命中点扩散，零额外对象分配）。
+        /// </summary>
+        public void TriggerRippleAtWorldPoint(Vector3 worldPoint, Color? rippleColor = null, float durationSec = 0.28f)
+        {
+            EnsureInitialized();
+            Vector2 uv = _currentHoverUv;
+            if (_rect != null && worldPoint != Vector3.zero)
+            {
+                Vector3 localPt = _rect.InverseTransformPoint(worldPoint);
+                Rect r = _rect.rect;
+                float u = r.width > 0.001f ? Mathf.Clamp01((localPt.x - r.xMin) / r.width) : 0.5f;
+                float v = r.height > 0.001f ? Mathf.Clamp01((localPt.y - r.yMin) / r.height) : 0.5f;
+                uv = new Vector2(u, v);
+            }
+            TriggerRippleAtUv(uv, rippleColor, durationSec);
+        }
+
+        public void TriggerRippleAtUv(Vector2 uv, Color? rippleColor = null, float durationSec = 0.28f)
+        {
+            EnsureInitialized();
+            _rippleDuration = Mathf.Max(0.12f, durationSec);
+            _rippleProgress = 0.002f;
+            _rippleActive = true;
+            if (_materialInstance != null)
+            {
+                _materialInstance.SetVector(PropRippleUV, new Vector4(uv.x, uv.y, 0f, 0f));
+                _materialInstance.SetFloat(PropRippleProgress, _rippleProgress);
+                if (rippleColor.HasValue)
+                {
+                    _materialInstance.SetColor(PropRippleColor, rippleColor.Value);
+                }
+            }
+        }
+
+        /// <summary>
+        /// 启用/关闭 UI Atlas #245 流转彩边（仅作用于 1.5px 玻璃细边，适合语音聆听/AI 思考态）。
+        /// </summary>
+        public void SetFlowBorder(float strength, float speed = 2.0f, Color? colorA = null, Color? colorB = null)
+        {
+            EnsureInitialized();
+            _flowBorderStrength = Mathf.Clamp01(strength);
+            _flowBorderSpeed = speed;
+            if (colorA.HasValue) _flowColorA = colorA.Value;
+            if (colorB.HasValue) _flowColorB = colorB.Value;
+
+            if (_materialInstance != null)
+            {
+                _materialInstance.SetFloat(PropFlowBorderStrength, _flowBorderStrength);
+                _materialInstance.SetFloat(PropFlowBorderSpeed, _flowBorderSpeed);
+                _materialInstance.SetColor(PropFlowColorA, _flowColorA);
+                _materialInstance.SetColor(PropFlowColorB, _flowColorB);
+            }
+        }
+
         private void Awake()
         {
             EnsureInitialized();
@@ -174,6 +246,17 @@ namespace HvrGlass.UI
                     _lastAppliedSize = sz;
                     _materialInstance.SetVector(PropRectSize, new Vector4(sz.x, sz.y, 0f, 0f));
                 }
+            }
+
+            if (_rippleActive)
+            {
+                _rippleProgress += Time.unscaledDeltaTime / _rippleDuration;
+                if (_rippleProgress >= 1f)
+                {
+                    _rippleProgress = 0f;
+                    _rippleActive = false;
+                }
+                _materialInstance.SetFloat(PropRippleProgress, _rippleProgress);
             }
 
             if (!_hoverActive) return;
@@ -249,6 +332,10 @@ namespace HvrGlass.UI
             _materialInstance.SetFloat(PropRimWidth, _rimWidth);
             _materialInstance.SetColor(PropAccentGlowColor, _accentGlowColor);
             _materialInstance.SetFloat(PropAccentGlowStrength, _accentGlowStrength);
+            _materialInstance.SetFloat(PropFlowBorderStrength, _flowBorderStrength);
+            _materialInstance.SetFloat(PropFlowBorderSpeed, _flowBorderSpeed);
+            _materialInstance.SetColor(PropFlowColorA, _flowColorA);
+            _materialInstance.SetColor(PropFlowColorB, _flowColorB);
         }
     }
 }
