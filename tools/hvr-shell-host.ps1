@@ -121,8 +121,8 @@ while ($true) {
     }
 
     if ($handoff.action -eq "launch" -and (-not [string]::IsNullOrWhiteSpace($handoff.exe_path)) -and (Test-Path $handoff.exe_path)) {
-        # 等待 160ms 确保上一 OpenXR 会话完全释放 Par-CG012 HID/UVC，期间由 CV10 暗幕无缝承接零闪桌面
-        Start-Sleep -Milliseconds 160
+        # WaitForExit() 已确保上一进程内核句柄关闭，仅留 40ms 极短缓冲确保 Par-CG012 HID/UVC 干净移交
+        Start-Sleep -Milliseconds 40
 
         Write-Host "[HVR OS] 正在无缝移交头显至：【$($handoff.display_name)】 ($($handoff.exe_path))" -ForegroundColor Cyan
         $appArgs = New-Object System.Collections.Generic.List[string]
@@ -148,7 +148,7 @@ while ($true) {
         $appProc.WaitForExit()
 
         Write-Host "[HVR OS] 【$($handoff.display_name)】已关闭，自动返回 VR 空间桌面..." -ForegroundColor Green
-        Start-Sleep -Milliseconds 160
+        Start-Sleep -Milliseconds 40
 
         if ($handoff.return_to_home -eq $false) {
             break

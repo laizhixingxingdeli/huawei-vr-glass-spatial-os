@@ -104,7 +104,7 @@ public:
     void InvalidateTextureCache(ID3D11Texture2D* tex);
 
     // Standalone shader self-test helper (compiles both Texture2D and Texture2DArray distortion shaders)
-    static bool SelfTestCompileShaders(std::string& out_error);
+    static bool SelfTestCompileShaders(std::string& out_error, int* out_cache_hits = nullptr);
 
 private:
     bool CompileDistortionShaders();

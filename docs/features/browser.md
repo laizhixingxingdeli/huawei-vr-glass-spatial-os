@@ -6,7 +6,7 @@
 - `zero-copy-webview2`：`hvr_vr_browser.dll` 通过 3 帧共享纹理池直传 Unity D3D11 渲染线程（异构多显卡环境自动无感回退 CPU 上传路径）。
 - `minimal-top-capsule`：极简顶部胶囊栏（后退 / 前进 / 刷新 | B站 / YT / VR180 快捷入口 | 网页标题 | 「3D 影院」按钮）+ 底部 visionOS 拖移/缩放窗口抓手 + 采色影院环境光。
 - `persistent-login-cookies`：账号登录态持久化保存在 `%LOCALAPPDATA%\HvrGlass\WebView2Profile`，并自动导出媒体站点 Cookie 供 3D 影院在线流高码率播放复用。
-- `send-to-3d-cinema`：在视频详情/播放页点击顶部「3D 影院」或语音指令，自动无缝切入 `vr-player` 3D 巨幕流播。
+- `send-to-3d-cinema`：在视频详情/播放页点击顶部「3D 影院」或语音指令，同进程原地热切入内置 3D 影院流播；切入期间 WebView2 后台静音并暂停网页视频、保持页面与滚动位置存活，退出 3D 影院后秒回原网页并恢复静音前状态。
 - `deep-voice-browser-control`：免打字语音搜片（B站/YouTube/当前页）及页面深度 JS 控制（点开第 N 个视频、开关弹幕/字幕、切最高画质、跳过片头、滚动与回到顶部），网页标题实时推送给 ASR 提升片名识别率。
 
 ## 用户怎么用

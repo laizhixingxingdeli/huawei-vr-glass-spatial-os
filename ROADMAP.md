@@ -7,7 +7,7 @@
 
 ## 🚧 正在做
 
-- （当前无进行中任务）
+- [ ] 影院同进程秒切与跨进程快切优化：下沉 `packages/com.hvrglass.player/` 共享包、`vr-home` 内置同进程 3D 影院模式（平滑淡入淡出 + 浏览器静音保活）、`vr-player` 薄壳化，以及跨进程快切（DXBC Shader 磁盘缓存、15s 跨进程视角继承、离场状态恢复与宿主交接提速）（分支 `feat/unified-cinema-and-fast-handoff`）
 
 ## 📋 下一步
 

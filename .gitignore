@@ -76,7 +76,11 @@ native/hvr-openxr-runtime/config/*.local.json
 *.log
 *telemetry*.json
 *app_state*.json
+*handoff*.json
+*resume_state*.json
 *cookies*.txt
+shader_cache/
+*.dxbc
 
 # OS files
 .DS_Store

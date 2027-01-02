@@ -14,6 +14,16 @@
         "com.hvrglass.core": "1.0.0"
       }
     },
+    "com.hvrglass.player": {
+      "version": "file:../../../packages/com.hvrglass.player",
+      "depth": 0,
+      "source": "local",
+      "dependencies": {
+        "com.hvrglass.core": "0.1.0",
+        "com.hvrglass.input": "0.1.0",
+        "com.hvrglass.ui": "0.1.0"
+      }
+    },
     "com.hvrglass.toolkit": {
       "version": "file:../../../packages/com.hvrglass.toolkit",
       "depth": 0,

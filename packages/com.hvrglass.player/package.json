@@ -1,0 +1,12 @@
+{
+  "name": "com.hvrglass.player",
+  "version": "0.1.0",
+  "displayName": "HVR Glass 8K 3D Cinema Player",
+  "description": "Shared 8K 10-bit D3D11VA zero-copy 3D/VR180/360/Fisheye/EAC cinema player, stereo autofocus, subtitles, media library, and spatial HUD used by both vr-home (in-process) and standalone vr-player.",
+  "unity": "2022.3",
+  "dependencies": {
+    "com.hvrglass.core": "0.1.0",
+    "com.hvrglass.input": "0.1.0",
+    "com.hvrglass.ui": "0.1.0"
+  }
+}

@@ -13,7 +13,7 @@ $ErrorActionPreference = "Stop"
 $WorkspaceRoot = Split-Path -Parent $PSScriptRoot
 $DecRoot       = Join-Path $WorkspaceRoot "native\hvr-video-decoder"
 $BuildDir      = Join-Path $DecRoot "build"
-$PluginDir     = Join-Path $WorkspaceRoot "apps\vr-player\Assets\_App\Plugins\x86_64"
+$PluginDir     = Join-Path $WorkspaceRoot "packages\com.hvrglass.player\Plugins\x86_64"
 
 New-Item -ItemType Directory -Force -Path $BuildDir | Out-Null
 New-Item -ItemType Directory -Force -Path $PluginDir | Out-Null

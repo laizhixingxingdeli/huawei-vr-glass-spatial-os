@@ -1,5 +1,6 @@
 using System;
 using HvrApps.VrHome.Browser;
+using HvrApps.VrHome.Cinema;
 using HvrApps.VrHome.Desktop;
 using HvrApps.VrHome.Driver;
 using HvrApps.VrHome.Launcher;
@@ -29,6 +30,8 @@ namespace HvrApps.VrHome
         private VrHomeDashboardPanel _dashboard;
         private VrEmbeddedBrowserScreen _embeddedBrowser;
         private VrCurvedDesktopScreen _virtualCinema;
+        private VrSpatialTransitionFader _transitionFader;
+        private VrHomeEmbeddedCinemaHost _embeddedCinema;
         private VrHomeAppCatalog _catalog;
         private HvrNativeDriverBridge _driverBridge;
 
@@ -82,6 +85,8 @@ namespace HvrApps.VrHome
         public HvrNativeDriverBridge DriverBridge => _driverBridge;
         public VrHomeDashboardPanel Dashboard => _dashboard;
         public HvrControlCenterPanel ControlCenter => _controlCenter;
+        public VrHomeEmbeddedCinemaHost EmbeddedCinema => _embeddedCinema;
+        public bool IsEmbeddedCinemaActive => _embeddedCinema != null && _embeddedCinema.IsCinemaActive;
         public bool IsControlCenterOpen => _controlCenter != null && _controlCenter.IsOpen;
         public float ActiveEyeRenderScale => _displayGovernor != null ? _displayGovernor.ActiveRenderScale : _cachedRenderScale;
 
@@ -152,8 +157,37 @@ namespace HvrApps.VrHome
             _liveSubtitleOverlay = HvrLiveSubtitleOverlay.EnsureInstalled(transform, _voiceService);
             SyncVoiceAndPassthroughUi();
 
-            // Boot directly into our dignified dark frosted glass Spatial Home!
-            ShowMainDesktop();
+            // 7. In-Process 3D Cinema Host + Spatial Transition Fader (zero OpenXR/voice teardown!)
+            var faderGo = new GameObject("VrSpatialTransitionFader");
+            faderGo.transform.SetParent(transform, false);
+            _transitionFader = faderGo.AddComponent<VrSpatialTransitionFader>();
+            _transitionFader.Initialize();
+
+            var cinemaHostGo = new GameObject("VrHomeEmbeddedCinemaHost");
+            cinemaHostGo.transform.SetParent(transform, false);
+            _embeddedCinema = cinemaHostGo.AddComponent<VrHomeEmbeddedCinemaHost>();
+            _embeddedCinema.Initialize(this, _transitionFader, _voiceService, _voiceHud, _liveSubtitleOverlay);
+
+            // Restore prior view if returning from an external standalone VR game, else boot into Spatial Home
+            if (VrHomeSessionSnapshot.TryConsumeResumeSnapshot(_catalog.WorkspaceRoot, out VrHomeResumeSnapshot resume))
+            {
+                if (string.Equals(resume.surface, "Browser", StringComparison.OrdinalIgnoreCase))
+                {
+                    EnterEmbeddedBrowser(string.IsNullOrWhiteSpace(resume.browser_url) ? null : resume.browser_url);
+                }
+                else if (string.Equals(resume.surface, "DesktopMirror", StringComparison.OrdinalIgnoreCase))
+                {
+                    EnterVirtualDesktopCinema();
+                }
+                else
+                {
+                    ShowMainDesktop();
+                }
+            }
+            else
+            {
+                ShowMainDesktop();
+            }
 
             Debug.Log($"[HVR Spatial OS] 空间主页启动完成 | 工作区: {_catalog.WorkspaceRoot} | 已发现应用: {_catalog.Apps.Count} | 最近影片: {_catalog.RecentVideos.Count}");
         }
@@ -187,11 +221,7 @@ namespace HvrApps.VrHome
 
             _systemDock.OnHomeClicked += ShowMainDesktop;
             _systemDock.OnBrowserClicked += () => EnterEmbeddedBrowser(null);
-            _systemDock.OnCinema3DClicked += () =>
-            {
-                VrHomeAppEntry player = _catalog?.FindAppById("vr-player");
-                if (player != null) LaunchApp(player, null);
-            };
+            _systemDock.OnCinema3DClicked += () => EnterEmbeddedCinema(null, fromBrowser: false, openBrowserDrawerIfEmpty: true);
             _systemDock.OnDesktopMirrorClicked += EnterVirtualDesktopCinema;
             _systemDock.OnVoiceClicked += ToggleVoiceListening;
             _systemDock.OnPassthroughClicked += CyclePassthroughMode;
@@ -365,6 +395,10 @@ namespace HvrApps.VrHome
             }
 
             UpdateSixDofVisualFeedback();
+            if (IsEmbeddedCinemaActive)
+            {
+                return;
+            }
             PollHomeUnifiedPointerGestures();
             PollVoicePassthroughAndRemoteActions();
             PollShortcuts();
@@ -391,8 +425,72 @@ namespace HvrApps.VrHome
             }
         }
 
+        public void EnterEmbeddedCinema(string optionalVideoPath = null, bool fromBrowser = false, bool openBrowserDrawerIfEmpty = false)
+        {
+            if (_embeddedCinema == null) return;
+            CloseControlCenter(immediate: true);
+            _vrMediaPicker?.Close(immediate: true);
+            bool sourceIsBrowser = fromBrowser || (_embeddedBrowser != null && _embeddedBrowser.IsActive);
+            _embeddedCinema.EnterCinema(optionalVideoPath, sourceIsBrowser, openBrowserDrawerIfEmpty);
+        }
+
+        public void OnBeforeEnterEmbeddedCinema(bool fromBrowser, out bool browserWasMuted)
+        {
+            browserWasMuted = false;
+            CloseControlCenter(immediate: true);
+            _vrMediaPicker?.Close(immediate: true);
+            _systemDock?.SetVisible(false, immediate: true);
+            _dashboard?.SetDashboardVisible(false, immediate: true);
+            _virtualCinema?.SetCinemaActive(false);
+
+            if (fromBrowser && _embeddedBrowser != null)
+            {
+                _embeddedBrowser.SuspendForBackgroundCinema(out browserWasMuted);
+            }
+            else
+            {
+                _embeddedBrowser?.SetBrowserActive(false);
+            }
+
+            if (_hallEnvironment != null)
+            {
+                _hallEnvironment.gameObject.SetActive(false);
+            }
+        }
+
+        public void OnExitedEmbeddedCinemaToHome()
+        {
+            if (_hallEnvironment != null) _hallEnvironment.gameObject.SetActive(true);
+            ShowMainDesktop();
+        }
+
+        public void OnExitedEmbeddedCinemaToBrowser(bool restoreMuted, string optionalUrl = null)
+        {
+            if (_hallEnvironment != null) _hallEnvironment.gameObject.SetActive(true);
+            CloseControlCenter(immediate: true);
+            _vrMediaPicker?.Close(immediate: true);
+            _virtualCinema?.SetCinemaActive(false);
+            _dashboard?.SetDashboardVisible(false, immediate: true);
+            _hallEnvironment?.SetBeaconVisible(false);
+            _embeddedBrowser?.ResumeFromBackgroundCinema(restoreMuted, optionalUrl);
+            _systemDock?.SetActiveApp(HvrActiveAppSlot.Browser);
+            _systemDock?.SetVisible(true);
+            _systemOverlayFollow?.SnapToViewImmediate();
+        }
+
+        public void OnExitedEmbeddedCinemaToDesktopMirror()
+        {
+            if (_hallEnvironment != null) _hallEnvironment.gameObject.SetActive(true);
+            EnterVirtualDesktopCinema();
+        }
+
         public void EnterEmbeddedBrowser(string url = null)
         {
+            if (IsEmbeddedCinemaActive)
+            {
+                _embeddedCinema.ExitCinema(VrHomeEmbeddedCinemaHost.ExitDestination.Browser, url);
+                return;
+            }
             CloseControlCenter(immediate: true);
             _vrMediaPicker?.Close(immediate: true);
             _virtualCinema?.SetCinemaActive(false);
@@ -406,6 +504,11 @@ namespace HvrApps.VrHome
 
         public void EnterVirtualDesktopCinema()
         {
+            if (IsEmbeddedCinemaActive)
+            {
+                _embeddedCinema.ExitCinema(VrHomeEmbeddedCinemaHost.ExitDestination.DesktopMirror);
+                return;
+            }
             CloseControlCenter(immediate: true);
             _vrMediaPicker?.Close(immediate: true);
             _embeddedBrowser?.SetBrowserActive(false);
@@ -419,6 +522,11 @@ namespace HvrApps.VrHome
 
         public void ShowMainDesktop()
         {
+            if (IsEmbeddedCinemaActive)
+            {
+                _embeddedCinema.ExitCinema(VrHomeEmbeddedCinemaHost.ExitDestination.Home);
+                return;
+            }
             CloseControlCenter(immediate: true);
             _vrMediaPicker?.Close(immediate: true);
             _embeddedBrowser?.SetBrowserActive(false);
@@ -462,10 +570,20 @@ namespace HvrApps.VrHome
 
         public void LaunchApp(VrHomeAppEntry app, string optionalVideoPath)
         {
+            if (app != null && string.Equals(app.Id, "vr-player", StringComparison.OrdinalIgnoreCase))
+            {
+                EnterEmbeddedCinema(
+                    optionalVideoPath,
+                    fromBrowser: _embeddedBrowser != null && _embeddedBrowser.IsActive,
+                    openBrowserDrawerIfEmpty: string.IsNullOrWhiteSpace(optionalVideoPath));
+                return;
+            }
+
             if (_catalog == null) return;
+            SaveCurrentSurfaceSnapshotBeforeExternalLaunch();
             if (_catalog.RequestLaunchApp(app, optionalVideoPath, out string msg))
             {
-                ShowQuietStatusChip(HvrIconKind.Cinema3D, msg, 2.4f);
+                ShowQuietStatusChip(HvrIconKind.Cinema3D, msg, 1.8f);
                 ScheduleQuitForHandoff();
             }
             else
@@ -474,15 +592,29 @@ namespace HvrApps.VrHome
             }
         }
 
+        private void SaveCurrentSurfaceSnapshotBeforeExternalLaunch()
+        {
+            if (_catalog == null) return;
+            string surface = "Home";
+            string url = string.Empty;
+            if (_embeddedBrowser != null && _embeddedBrowser.IsActive)
+            {
+                surface = "Browser";
+                url = _embeddedBrowser.CurrentUrl ?? string.Empty;
+            }
+            else if (_virtualCinema != null && _virtualCinema.IsActive)
+            {
+                surface = "DesktopMirror";
+            }
+            VrHomeSessionSnapshot.SaveBeforeExternalLaunch(_catalog.WorkspaceRoot, surface, url);
+        }
+
         public void LaunchPlayerWithVideo(string videoPath)
         {
-            VrHomeAppEntry player = _catalog?.FindAppById("vr-player");
-            if (player == null)
-            {
-                _dashboard?.ShowToast("未找到 VR 视频播放器条目", true, 3.5f);
-                return;
-            }
-            LaunchApp(player, videoPath);
+            EnterEmbeddedCinema(
+                videoPath,
+                fromBrowser: _embeddedBrowser != null && _embeddedBrowser.IsActive,
+                openBrowserDrawerIfEmpty: string.IsNullOrWhiteSpace(videoPath));
         }
 
         public void PickVideoAndLaunchPlayer()

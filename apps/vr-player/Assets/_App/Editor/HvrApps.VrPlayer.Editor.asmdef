@@ -6,6 +6,7 @@
     "HvrGlass.Core",
     "HvrGlass.Input",
     "HvrGlass.UI",
+    "HvrGlass.Player",
     "HvrGlass.Toolkit.Editor",
     "Unity.XR.Management",
     "Unity.XR.Management.Editor",

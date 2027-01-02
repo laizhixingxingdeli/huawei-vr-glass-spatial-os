@@ -71,6 +71,10 @@ namespace HvrGlass.UI
         public float playback_speed = 1.0f;
         public string media_title = string.Empty;
         public bool subtitles_enabled;
+        public bool cinema_decoder_active;
+        public bool browser_keep_alive;
+        public bool browser_muted;
+        public string browser_url = string.Empty;
 
         public string voice_state = "Idle";
         public bool voice_daemon_ready;

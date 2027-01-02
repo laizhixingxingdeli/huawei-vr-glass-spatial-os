@@ -25,6 +25,7 @@ $ExpectedPackages = @(
     "com.hvrglass.core",
     "com.hvrglass.input",
     "com.hvrglass.ui",
+    "com.hvrglass.player",
     "com.hvrglass.toolkit"
 )
 
@@ -107,7 +108,7 @@ $BuildTargets = @(
     @{
         Name     = "8K Decoder DLL"
         Binary   = "native\hvr-video-decoder\build\hvr_dxva_player.dll"
-        Fallback = "apps\vr-player\Assets\Plugins\x86_64\hvr_dxva_player.dll"
+        Fallback = "packages\com.hvrglass.player\Plugins\x86_64\hvr_dxva_player.dll"
         SrcDirs  = @("native\hvr-video-decoder\src", "native\hvr-video-decoder\include")
         Exts     = @("*.cpp", "*.h")
         Core     = $false
@@ -126,7 +127,7 @@ $BuildTargets = @(
         Name     = "vr-home.exe"
         Binary   = "builds\vr-home\vr-home.exe"
         StampGlob= "builds\vr-home\vr-home_Data\Managed\Hvr*.dll"
-        SrcDirs  = @("apps\vr-home\Assets\_App\Scripts", "packages\com.hvrglass.core\Runtime", "packages\com.hvrglass.input\Runtime", "packages\com.hvrglass.ui\Runtime")
+        SrcDirs  = @("apps\vr-home\Assets\_App\Scripts", "packages\com.hvrglass.core\Runtime", "packages\com.hvrglass.input\Runtime", "packages\com.hvrglass.ui\Runtime", "packages\com.hvrglass.player\Runtime")
         Exts     = @("*.cs", "*.shader", "*.cginc")
         Core     = $true
         FixHint  = ".\tools\build-vr-home.ps1 -RunSelfTest"
@@ -135,7 +136,7 @@ $BuildTargets = @(
         Name     = "vr-player.exe"
         Binary   = "builds\vr-player\vr-player.exe"
         StampGlob= "builds\vr-player\vr-player_Data\Managed\Hvr*.dll"
-        SrcDirs  = @("apps\vr-player\Assets\_App\Scripts", "apps\vr-player\Assets\_App\Resources", "packages\com.hvrglass.core\Runtime", "packages\com.hvrglass.input\Runtime", "packages\com.hvrglass.ui\Runtime")
+        SrcDirs  = @("apps\vr-player\Assets\_App\Scripts", "packages\com.hvrglass.core\Runtime", "packages\com.hvrglass.input\Runtime", "packages\com.hvrglass.ui\Runtime", "packages\com.hvrglass.player\Runtime")
         Exts     = @("*.cs", "*.shader", "*.cginc")
         Core     = $true
         FixHint  = ".\tools\build-vr-player.ps1 -RunSelfTest"

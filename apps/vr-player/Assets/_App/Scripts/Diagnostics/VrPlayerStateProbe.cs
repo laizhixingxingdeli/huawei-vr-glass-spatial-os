@@ -1,8 +1,8 @@
 using System;
-using System.Reflection;
-using HvrApps.VrPlayer.Playback;
-using HvrApps.VrPlayer.Projection;
-using HvrApps.VrPlayer.UI;
+using HvrGlass.Player;
+using HvrGlass.Player.Playback;
+using HvrGlass.Player.Projection;
+using HvrGlass.Player.UI;
 using HvrGlass.UI;
 using UnityEngine;
 
@@ -13,10 +13,7 @@ namespace HvrApps.VrPlayer.Diagnostics
     /// </summary>
     public sealed class VrPlayerStateProbe : MonoBehaviour, IHvrAppRuntimeStateProbe
     {
-        private static readonly FieldInfo TestPatternField =
-            typeof(AppController).GetField("_isTestPatternActive", BindingFlags.Instance | BindingFlags.NonPublic);
-
-        private AppController _controller;
+        private HvrCinemaPlayerController _session;
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
         private static void AutoAttach()
@@ -40,21 +37,20 @@ namespace HvrApps.VrPlayer.Diagnostics
         {
             state.app = "vr-player";
 
-            if (_controller == null)
+            if (_session == null)
             {
-                _controller = FindObjectOfType<AppController>(true);
+                _session = FindObjectOfType<HvrCinemaPlayerController>(true);
             }
 
-            if (_controller == null)
+            if (_session == null)
             {
                 return;
             }
 
-            bool isTestPattern = TestPatternField != null && (bool)TestPatternField.GetValue(_controller);
-            state.active_surface = isTestPattern ? "TestPattern" : "Player";
-            state.subtitles_enabled = _controller.AreSubtitlesEnabled;
+            state.active_surface = _session.IsTestPatternActive ? "TestPattern" : "Player";
+            state.subtitles_enabled = _session.AreSubtitlesEnabled;
 
-            VrPlayerControlBar bar = _controller.ControlBar;
+            VrPlayerControlBar bar = _session.ControlBar;
             if (bar != null)
             {
                 state.hud_visible = bar.IsHudVisible;
@@ -62,7 +58,7 @@ namespace HvrApps.VrPlayer.Diagnostics
                 state.control_center_open = bar.IsControlCenterOpen;
             }
 
-            VrVideoProjectionRig rig = _controller.ProjectionRig;
+            VrVideoProjectionRig rig = _session.ProjectionRig;
             if (rig != null)
             {
                 state.projection = MapRigProjection(rig.ProjectionMode);
@@ -70,7 +66,7 @@ namespace HvrApps.VrPlayer.Diagnostics
                 state.swap_eyes = rig.SwapEyes;
             }
 
-            IVrVideoBackend backend = _controller.VideoBackend;
+            IVrVideoBackend backend = _session.VideoBackend;
             if (backend != null)
             {
                 state.playback_state = backend.State.ToString();

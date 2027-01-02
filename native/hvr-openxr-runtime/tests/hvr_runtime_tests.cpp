@@ -20,6 +20,7 @@
 #include "../src/hardware/hvr_cv10_buttons.h"
 #include "../src/hardware/hvr_factory_calibration.h"
 #include "../src/hardware/hvr_imu_tracker.h"
+#include "../src/hardware/hvr_recenter_handoff.h"
 #include "../src/hardware/hvr_stereo_vio.h"
 
 #include <cmath>
@@ -266,9 +267,38 @@ void TestConfigsAndShaders() {
     }
 
     std::string shader_err;
-    Check(D3D11StereoCompositor::SelfTestCompileShaders(shader_err), "Compile D3D11 optical distortion shaders");
+    int first_hits = 0;
+    int second_hits = 0;
+    const int64_t t_cold0 = GetMonotonicTimeNs();
+    Check(D3D11StereoCompositor::SelfTestCompileShaders(shader_err, &first_hits), "Compile D3D11 optical distortion shaders");
+    const double cold_ms = static_cast<double>(GetMonotonicTimeNs() - t_cold0) * 1e-6;
+    const int64_t t_warm0 = GetMonotonicTimeNs();
+    Check(D3D11StereoCompositor::SelfTestCompileShaders(shader_err, &second_hits), "Reload D3D11 optical distortion shaders from DXBC cache");
+    const double warm_ms = static_cast<double>(GetMonotonicTimeNs() - t_warm0) * 1e-6;
+    Check(second_hits == 3, "DXBC shader disk cache hits all 3 shaders (VS + PS2D + PS2DArray) on second load");
+    std::printf("  [ShaderCache] pass1=%.2fms (hits=%d/3), pass2=%.2fms (hits=%d/3)\n", cold_ms, first_hits, warm_ms, second_hits);
     if (!shader_err.empty()) {
         std::printf("  Shader err: %s\n", shader_err.c_str());
+    }
+
+    // Cross-process recenter yaw & origin handoff persistence (15s TTL)
+    {
+        std::string tmp_handoff = Logger::GetModuleDirectory() + "\\hvr_recenter_handoff_selftest.json";
+        Check(SaveRecenterHandoff(tmp_handoff, 0.785398f, 0.35f, -0.42f, true), "Save cross-process recenter handoff JSON");
+        HvrRecenterHandoffState loaded{};
+        int64_t age_ms = -1;
+        Check(LoadRecenterHandoffIfFresh(tmp_handoff, 15000, loaded, &age_ms) &&
+              std::fabs(loaded.recenter_yaw_rad - 0.785398f) < 1e-4f &&
+              std::fabs(loaded.pos_offset_x - 0.35f) < 1e-4f &&
+              std::fabs(loaded.pos_offset_z - (-0.42f)) < 1e-4f &&
+              loaded.reclined_mode && age_ms >= 0 && age_ms <= 5000,
+              "Load fresh cross-process recenter handoff within 15s TTL");
+
+        const int64_t expired_ms = GetCurrentUnixTimeMs() - 25000;
+        Check(SaveRecenterHandoff(tmp_handoff, 1.2f, 0.1f, 0.2f, false, expired_ms), "Save expired recenter handoff timestamp");
+        HvrRecenterHandoffState stale{};
+        Check(!LoadRecenterHandoffIfFresh(tmp_handoff, 15000, stale), "Reject stale cross-process recenter handoff (>15s)");
+        DeleteFileW(Utf8ToWideSmart(tmp_handoff).c_str());
     }
 }
 
