@@ -8,6 +8,7 @@ Shader "HvrGlass/AmbientCinemaDome"
         _GlowColor ("Ambient Screen Glow Color", Color) = (0.28, 0.56, 0.86, 1)
         _GlowDirection ("Glow Direction", Vector) = (0, 0.05, 1, 0)
         _GlowIntensity ("Glow Intensity", Range(0, 1)) = 0.28
+        _AuroraIntensity ("Aurora Veil Intensity", Range(0, 1)) = 0.0
         _DimFactor ("Global Dim Factor", Range(0, 1)) = 1.0
     }
 
@@ -45,6 +46,7 @@ Shader "HvrGlass/AmbientCinemaDome"
             fixed4 _GlowColor;
             float4 _GlowDirection;
             float _GlowIntensity;
+            float _AuroraIntensity;
             float _DimFactor;
 
             v2f vert(appdata v)
@@ -81,6 +83,22 @@ Shader "HvrGlass/AmbientCinemaDome"
                 float align = saturate(dot(dir, glowDir));
                 float halo = pow(align, 3.6) * _GlowIntensity;
                 skyCol += _GlowColor.rgb * halo;
+
+                // UI Atlas #211 Aurora Veil: ultra-low-luminance slow oceanic aurora curtains (zero Pancake glare)
+                if (_AuroraIntensity > 0.001 && y > 0.005)
+                {
+                    float az = atan2(dir.x, dir.z);
+                    float tA = _Time.y * 0.12;
+                    float c1 = sin(az * 2.0 + tA + sin(az * 3.0 - tA * 0.7) * 0.75);
+                    float c2 = sin(az * 3.0 - tA * 0.8 + cos(az * 2.0 + tA * 0.5) * 0.65);
+                    float band1Y = 0.22 + 0.075 * c1;
+                    float band2Y = 0.35 + 0.095 * c2;
+                    float veil1 = exp(-pow((y - band1Y) / 0.125, 2.0)) * (0.55 + 0.45 * sin(az * 4.0 + tA * 1.3));
+                    float veil2 = exp(-pow((y - band2Y) / 0.155, 2.0)) * (0.55 + 0.45 * cos(az * 3.0 - tA * 1.0));
+                    float horizonFade = smoothstep(0.01, 0.15, y) * (1.0 - smoothstep(0.46, 0.78, y));
+                    float3 auroraCol = float3(0.042, 0.140, 0.225) * veil1 + float3(0.080, 0.062, 0.200) * veil2;
+                    skyCol += auroraCol * horizonFade * _AuroraIntensity * 0.22;
+                }
 
                 // Subtle dither to eliminate 8-bit dark-gradient banding in CV10 pancake optics
                 float dither = frac(sin(dot(i.pos.xy, float2(12.9898, 78.233))) * 43758.5453) - 0.5;

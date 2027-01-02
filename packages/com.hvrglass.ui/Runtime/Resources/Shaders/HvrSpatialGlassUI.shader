@@ -15,6 +15,16 @@ Shader "HvrGlass/SpatialGlassUI"
         _HoverIntensity ("Hover Intensity", Range(0, 1)) = 0.0
         _HoverColor ("Hover Specular Color", Color) = (0.85, 0.95, 1.0, 0.22)
         _HoverRadius ("Hover Radius", Range(0.1, 1.5)) = 0.55
+        _RimSpotRadius ("Rim Spotlight Radius (px)", Float) = 148.0
+
+        _RippleUV ("Ripple UV", Vector) = (0.5, 0.5, 0, 0)
+        _RippleProgress ("Ripple Progress", Range(0, 1)) = 0.0
+        _RippleColor ("Ripple Color", Color) = (0.48, 0.84, 1.0, 0.36)
+
+        _FlowBorderStrength ("Flow Border Strength", Range(0, 1)) = 0.0
+        _FlowBorderSpeed ("Flow Border Speed", Float) = 2.0
+        _FlowColorA ("Flow Border Color A", Color) = (0.204, 0.827, 0.600, 1.0)
+        _FlowColorB ("Flow Border Color B", Color) = (0.353, 0.784, 0.980, 1.0)
 
         _AccentGlowColor ("Inner Accent Glow Color", Color) = (0.353, 0.784, 0.98, 0.14)
         _AccentGlowStrength ("Inner Accent Glow Strength", Range(0, 1)) = 0.0
@@ -98,6 +108,16 @@ Shader "HvrGlass/SpatialGlassUI"
             float _HoverIntensity;
             fixed4 _HoverColor;
             float _HoverRadius;
+            float _RimSpotRadius;
+
+            float4 _RippleUV;
+            float _RippleProgress;
+            fixed4 _RippleColor;
+
+            float _FlowBorderStrength;
+            float _FlowBorderSpeed;
+            fixed4 _FlowColorA;
+            fixed4 _FlowColorB;
 
             fixed4 _AccentGlowColor;
             float _AccentGlowStrength;
@@ -165,12 +185,49 @@ Shader "HvrGlass/SpatialGlassUI"
                     baseCol.rgb += _HoverColor.rgb * (_HoverColor.a * 0.18) * sheen;
                 }
 
-                // Crisp 1.25px specular glass rim (calibrated for Linear space, stronger on top edge)
+                // UI Atlas #76 Ripple Effect: optical click wave expanding from raycast hit UV
+                if (_RippleProgress > 0.001 && _RippleProgress < 0.999)
+                {
+                    float2 rippleP = (_RippleUV.xy - 0.5) * sz;
+                    float maxRad = length(sz) * 0.62;
+                    float rDist = length(p - rippleP);
+                    float eased = 1.0 - pow(1.0 - _RippleProgress, 3.0);
+                    float ringCenter = eased * maxRad;
+                    float ringWidth = lerp(20.0, 44.0, eased);
+                    float ring = exp(-pow((rDist - ringCenter) / max(ringWidth, 1.0), 2.0));
+                    float fade = (1.0 - _RippleProgress) * (1.0 - _RippleProgress);
+                    baseCol.rgb += _RippleColor.rgb * (_RippleColor.a * 0.42) * ring * fade;
+                }
+
+                // Crisp 1.25px specular glass rim + UI Atlas #134 Spotlight Border near pointer
                 float rimMask = smoothstep(-_RimWidth - aa, -_RimWidth * 0.25, dist) * shapeAlpha;
                 float topFactor = lerp(0.45, 1.0 + _TopGlowBoost * 0.45, pow(vertGrad, 2.2));
-                float hoverRimBoost = 1.0 + _HoverIntensity * 0.45;
-                float rimAlpha = saturate(_RimColor.a * topFactor * hoverRimBoost * 0.42);
+                float spotRim = 0.0;
+                if (_HoverIntensity > 0.001)
+                {
+                    float2 hoverP = (_HoverUV.xy - 0.5) * sz;
+                    float edgeDistPx = length(p - hoverP);
+                    float spotFalloff = saturate(1.0 - edgeDistPx / max(_RimSpotRadius, 44.0));
+                    spotRim = spotFalloff * spotFalloff * _HoverIntensity;
+                }
+                float rimAlpha = saturate(_RimColor.a * topFactor * (1.0 + _HoverIntensity * 0.18) * 0.42);
                 baseCol.rgb = lerp(baseCol.rgb, _RimColor.rgb, rimMask * rimAlpha);
+                if (spotRim > 0.001)
+                {
+                    baseCol.rgb += _HoverColor.rgb * rimMask * spotRim * 0.42;
+                }
+
+                // UI Atlas #245 Animated Gradient Border (conic flow strictly masked to glass edge, ideal for AI Voice HUD)
+                if (_FlowBorderStrength > 0.001)
+                {
+                    float angle = atan2(p.y, p.x);
+                    float phase = angle + _Time.y * _FlowBorderSpeed;
+                    float wave = 0.5 + 0.5 * sin(phase);
+                    float highlightArc = pow(0.5 + 0.5 * cos(phase), 3.0);
+                    float3 flowCol = lerp(_FlowColorA.rgb, _FlowColorB.rgb, wave);
+                    float flowRim = smoothstep(-(_RimWidth + 0.85) - aa, -_RimWidth * 0.15, dist) * shapeAlpha;
+                    baseCol.rgb += flowCol * flowRim * _FlowBorderStrength * (0.20 + 0.44 * highlightArc);
+                }
 
                 fixed4 outCol = fixed4(baseCol.rgb, baseCol.a * shapeAlpha);
 

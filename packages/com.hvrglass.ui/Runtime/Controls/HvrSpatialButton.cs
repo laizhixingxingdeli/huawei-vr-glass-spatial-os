@@ -43,6 +43,7 @@ namespace HvrGlass.UI
         private HvrGlassGraphic _glass;
         private Vector3 _baseLocalPos;
         private Vector3 _baseLocalScale = Vector3.one;
+        private Quaternion _baseLocalRot = Quaternion.identity;
         private bool _baseCaptured;
 
         private HvrButtonStyle _style = HvrButtonStyle.FilledPill;
@@ -53,6 +54,11 @@ namespace HvrGlass.UI
 
         private float _targetZOffset;
         private float _targetScale = 1f;
+        private Quaternion _targetTiltRot = Quaternion.identity;
+        private float _externalScaleBoost;
+        private float _externalZBoost;
+        private float _revealZOffset;
+        private float _revealScaleMult = 1f;
         private bool _isHovered;
         private bool _isPressed;
         private bool _isSelected;
@@ -60,8 +66,15 @@ namespace HvrGlass.UI
         private bool _styleConfigured;
         private bool _poseSettled;
 
+        private const float MaxCardTiltDeg = 3.2f;
+
         public bool IsSelected => _isSelected;
         public bool IsHovered => _isHovered;
+
+        /// <summary>
+        /// 当按钮背后由共享 HvrSlidingPillIndicator 承担选中态玻璃底板时开启，避免双重半透明叠色。
+        /// </summary>
+        public bool UseExternalSelectionPill { get; set; }
 
         public void ConfigureStyle(HvrButtonStyle style, float cornerRadius, Color? cardAccentGlow = null)
         {
@@ -148,7 +161,34 @@ namespace HvrGlass.UI
         public void TriggerFocusClick()
         {
             HvrUiAudioFeedback.PlayClick();
+            _glass?.TriggerRippleAtUv(new Vector2(0.5f, 0.5f));
             OnClicked?.Invoke();
+        }
+
+        /// <summary>
+        /// 供 Dock 邻近放大（#141）等外部编排注入微幅缩放与前浮，不与悬停/按压态互相覆盖。
+        /// </summary>
+        public void SetExternalHoverBoost(float extraScale, float extraZ)
+        {
+            if (Mathf.Abs(_externalScaleBoost - extraScale) > 0.0005f || Mathf.Abs(_externalZBoost - extraZ) > 0.01f)
+            {
+                _externalScaleBoost = extraScale;
+                _externalZBoost = extraZ;
+                _poseSettled = false;
+            }
+        }
+
+        /// <summary>
+        /// 供交错入场编排（#58）注入入场阶段 Z 轴偏移与缩放倍率，避免破坏基线 Pose。
+        /// </summary>
+        public void SetRevealOffset(float extraZ, float scaleMult)
+        {
+            if (Mathf.Abs(_revealZOffset - extraZ) > 0.01f || Mathf.Abs(_revealScaleMult - scaleMult) > 0.0005f)
+            {
+                _revealZOffset = extraZ;
+                _revealScaleMult = scaleMult;
+                _poseSettled = false;
+            }
         }
 
         public void UpdateSpecularPointer(Vector3 worldHitPoint)
@@ -156,6 +196,20 @@ namespace HvrGlass.UI
             if (_glass != null)
             {
                 _glass.SetHoverPointerWorldPoint(worldHitPoint, _isPressed ? 1.0f : 0.78f);
+            }
+
+            // UI Atlas #74 3D Tilt (VR optics-safe ±3.2 deg micro-tilt exclusively for GlassCard)
+            if (_style == HvrButtonStyle.GlassCard && _rectTransform != null && _isHovered && !_isPressed)
+            {
+                Vector3 localPt = _rectTransform.InverseTransformPoint(worldHitPoint);
+                Rect r = _rectTransform.rect;
+                if (r.width > 1f && r.height > 1f)
+                {
+                    float nx = Mathf.Clamp(((localPt.x - r.xMin) / r.width) * 2f - 1f, -1f, 1f);
+                    float ny = Mathf.Clamp(((localPt.y - r.yMin) / r.height) * 2f - 1f, -1f, 1f);
+                    _targetTiltRot = Quaternion.Euler(ny * MaxCardTiltDeg, -nx * MaxCardTiltDeg, 0f);
+                    _poseSettled = false;
+                }
             }
         }
 
@@ -183,6 +237,7 @@ namespace HvrGlass.UI
         {
             _isHovered = false;
             _isPressed = false;
+            _targetTiltRot = Quaternion.identity;
             if (_glass != null) _glass.ClearHoverPointer();
             RefreshVisual();
         }
@@ -192,6 +247,7 @@ namespace HvrGlass.UI
             if (_baseCaptured || _rectTransform == null) return;
             _baseLocalPos = _rectTransform.localPosition;
             _baseLocalScale = _rectTransform.localScale;
+            _baseLocalRot = _rectTransform.localRotation;
             if (_baseLocalScale.sqrMagnitude < 0.0001f) _baseLocalScale = Vector3.one;
             _baseCaptured = true;
         }
@@ -201,8 +257,9 @@ namespace HvrGlass.UI
             if (_poseSettled || _rectTransform == null) return;
             CaptureBasePose();
 
-            float k = 1f - Mathf.Exp(-20f * Time.unscaledDeltaTime);
-            Vector3 desiredPos = _baseLocalPos + new Vector3(0f, 0f, _targetZOffset);
+            float dt = Time.unscaledDeltaTime;
+            float k = 1f - Mathf.Exp(-20f * dt);
+            Vector3 desiredPos = _baseLocalPos + new Vector3(0f, 0f, _targetZOffset + _externalZBoost + _revealZOffset);
             bool posAnimating = false;
             if ((_rectTransform.localPosition - desiredPos).sqrMagnitude > 0.0001f)
             {
@@ -214,7 +271,7 @@ namespace HvrGlass.UI
                 _rectTransform.localPosition = desiredPos;
             }
 
-            Vector3 desiredScale = _baseLocalScale * _targetScale;
+            Vector3 desiredScale = _baseLocalScale * ((_targetScale + _externalScaleBoost) * _revealScaleMult);
             bool scaleAnimating = false;
             if ((_rectTransform.localScale - desiredScale).sqrMagnitude > 0.000001f)
             {
@@ -226,7 +283,20 @@ namespace HvrGlass.UI
                 _rectTransform.localScale = desiredScale;
             }
 
-            if (!posAnimating && !scaleAnimating)
+            Quaternion desiredRot = _baseLocalRot * _targetTiltRot;
+            bool rotAnimating = false;
+            if (Quaternion.Angle(_rectTransform.localRotation, desiredRot) > 0.03f)
+            {
+                float rk = 1f - Mathf.Exp(-16f * dt);
+                _rectTransform.localRotation = Quaternion.Slerp(_rectTransform.localRotation, desiredRot, rk);
+                rotAnimating = true;
+            }
+            else if (_rectTransform.localRotation != desiredRot)
+            {
+                _rectTransform.localRotation = desiredRot;
+            }
+
+            if (!posAnimating && !scaleAnimating && !rotAnimating)
             {
                 _poseSettled = true;
             }
@@ -247,6 +317,7 @@ namespace HvrGlass.UI
         {
             _isHovered = false;
             _isPressed = false;
+            _targetTiltRot = Quaternion.identity;
             if (_glass != null) _glass.ClearHoverPointer();
             RefreshVisual();
         }
@@ -254,6 +325,12 @@ namespace HvrGlass.UI
         public void OnPointerDown(PointerEventData eventData)
         {
             _isPressed = true;
+            _targetTiltRot = Quaternion.identity;
+            if (_glass != null)
+            {
+                Vector3 hitPos = eventData != null ? eventData.pointerCurrentRaycast.worldPosition : Vector3.zero;
+                _glass.TriggerRippleAtWorldPoint(hitPos);
+            }
             RefreshVisual();
         }
 
@@ -286,17 +363,17 @@ namespace HvrGlass.UI
             }
             else if (highlighted)
             {
-                bgCol = _isSelected
+                bgCol = (_isSelected && !UseExternalSelectionPill)
                     ? Color.Lerp(_selectedColor, _hoverColor, 0.35f)
                     : _hoverColor;
-                rimCol = _isFocused || _isSelected ? HvrGlassTheme.GlassRimAccent : HvrGlassTheme.GlassRimHover;
+                rimCol = _isFocused || (_isSelected && !UseExternalSelectionPill) ? HvrGlassTheme.GlassRimAccent : HvrGlassTheme.GlassRimHover;
                 _targetZOffset = _hoverPopDepth;
                 _targetScale = _style == HvrButtonStyle.GlassCard ? 1.018f : 1.035f;
             }
             else if (_isSelected)
             {
-                bgCol = _selectedColor;
-                rimCol = _selectedRim;
+                bgCol = UseExternalSelectionPill ? _normalColor : _selectedColor;
+                rimCol = UseExternalSelectionPill ? _normalRim : _selectedRim;
                 _targetZOffset = _hoverPopDepth * 0.22f;
                 _targetScale = 1.0f;
             }

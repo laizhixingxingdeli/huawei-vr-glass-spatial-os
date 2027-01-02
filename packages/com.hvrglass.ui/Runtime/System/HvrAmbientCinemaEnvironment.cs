@@ -20,6 +20,7 @@ namespace HvrGlass.UI
         private static readonly int PropGlowColor = Shader.PropertyToID("_GlowColor");
         private static readonly int PropGlowDir = Shader.PropertyToID("_GlowDirection");
         private static readonly int PropGlowIntensity = Shader.PropertyToID("_GlowIntensity");
+        private static readonly int PropAuroraIntensity = Shader.PropertyToID("_AuroraIntensity");
         private static readonly int PropDimFactor = Shader.PropertyToID("_DimFactor");
 
         private readonly List<Material> _ownedMaterials = new List<Material>(12);
@@ -44,6 +45,7 @@ namespace HvrGlass.UI
         private Vector3 _glowDirection = new Vector3(0f, 0.04f, 1f);
         private float _currentDimFactor = 1f;
         private float _currentGlowIntensity = 0.09f;
+        private float _currentAuroraIntensity = 1.0f;
 
         private Vector3 _liveHeadDelta;
         private bool _isSixDofLocked;
@@ -214,15 +216,18 @@ namespace HvrGlass.UI
             float wantGlow = IsLightsOut
                 ? 0.0f
                 : (_theme == HvrEnvironmentTheme.StarryVoid ? 0.05f : 0.10f);
+            float wantAurora = (!IsLightsOut && _theme == HvrEnvironmentTheme.DarkCinemaGlow) ? 1.0f : 0.0f;
 
             _currentDimFactor = Mathf.Lerp(_currentDimFactor, wantDim, 1f - Mathf.Exp(-6.0f * dt));
             _currentGlowIntensity = Mathf.Lerp(_currentGlowIntensity, wantGlow, 1f - Mathf.Exp(-5.0f * dt));
+            _currentAuroraIntensity = Mathf.Lerp(_currentAuroraIntensity, wantAurora, 1f - Mathf.Exp(-3.5f * dt));
 
             if (_domeMat != null)
             {
                 _domeMat.SetColor(PropGlowColor, _currentGlowColor);
                 _domeMat.SetVector(PropGlowDir, new Vector4(_glowDirection.x, _glowDirection.y, _glowDirection.z, 0f));
                 _domeMat.SetFloat(PropGlowIntensity, _currentGlowIntensity);
+                _domeMat.SetFloat(PropAuroraIntensity, _currentAuroraIntensity);
                 _domeMat.SetFloat(PropDimFactor, _currentDimFactor);
             }
 

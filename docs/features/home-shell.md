@@ -3,10 +3,11 @@
 `vr-home` 空间桌面大厅，以及跨 `vr-home` 与 `vr-player` 完全共享的底部悬浮 Dock、一级快捷控制浮岛、二级 5 分类设置面板与中文软键盘。
 
 ## 子功能
-- `spatial-home-dashboard`：空间大厅错落磨砂玻璃主卡（在线影院浏览器 / 本地 3D 影院 / 电脑曲面屏）、继续观看胶片横栏与应用目录发现。
-- `unified-system-dock`：底部 7 胶囊共享 Dock（主页 / 影院 / 3D / 电脑 | 语音 / 透视 / 控制），跨主页、浏览器、电脑屏、播放器一致。
-- `quick-control-island`：一级快捷控制浮岛（影院熄灯、实景透视、躺看模式、唤醒词开关 + 亮度/音量滑块 + 重居中/软键盘/双目标定入口）。
-- `five-category-settings`：二级 5 分类设置面板（显示与舒适 / 屏幕与空间 / 3D 与立体 / 语音与 AI / 硬件与标定）。
+- `spatial-home-dashboard`：空间大厅错落磨砂玻璃主卡（在线影院浏览器 / 本地 3D 影院 / 电脑曲面屏，支持交错入场与 ±3.2° 光学安全 3D 微倾）、空气顶栏呼吸脉冲状态点、滑入轻提示、继续观看胶片横栏与应用目录发现。
+- `unified-system-dock`：底部 7 胶囊共享 Dock（主页 / 影院 / 3D / 电脑 | 语音 / 透视 / 控制），跨主页、浏览器、电脑屏、播放器一致，支持冰蓝共享滑动指示器与轻度邻近放大联动。
+- `quick-control-island`：一级快捷控制浮岛（影院熄灯、实景透视、躺看模式、唤醒词开关 2×2 磁贴交错浮现 + 亮度/音量滑块 + 重居中/软键盘/双目标定入口）。
+- `five-category-settings`：二级 5 分类设置面板（显示与舒适 / 屏幕与空间 / 3D 与立体 / 语音与 AI / 硬件与标定），支持左侧分类滑动指示器、平滑手风琴折叠「高级微调」与惯性拖拽滚动。
+- `spatial-glass-optics`：共享暗色磨砂玻璃着色器与影院穹顶（指针局部聚焦描边、点击命中点波纹扩散、语音/AI 聆听与思考态流转彩边、大厅低亮度暗夜极光光幕，熄灯即隐且严格防 Pancake 眩光）。
 - `virtual-soft-keyboard`：磨砂玻璃中文拼音候选 + 英文/数字符号虚拟软键盘，支持语音直填、鼠标、遥控器与双手柄双光束输入。
 - `app-handoff`：通过接力文件与 `hvr-shell-host.ps1` 在 `vr-home` 与 `vr-player`（及 `apps/*` 其它子应用）间无缝切换并携带片源路径。
 
@@ -36,4 +37,4 @@
 - 当内置网页输入框或软键盘处于文本输入焦点时（`SuppressKeyboardSelect = true`），字母/空格/回车键会交给输入法打字，此时不要误以为单键快捷键失灵（`Home` / `Esc` 仍可随时退回）。
 - `BuildVrHomeBatchMode` 与冒烟自测默认通过 `EnsureVrHomeMainScene()` 幂等复用磁盘已有 `VrHomeMain.unity`；若需在编辑器内强制从代码重新生成主场景资产，请点击顶部菜单 `HVR Glass -> VR 空间桌面 -> 1. 一键生成 VR 空间桌面主场景 (VrHomeMain.unity)`。
 
-相关代码：`apps/vr-home/Assets/_App/Scripts/AppController.cs`（及 `.ControlCenter.cs` / `.Voice.cs` / `.AiAgent.cs`）、`Editor/VrHomeSceneCreator.cs`、`UI/VrHomeDashboardPanel.cs`、`packages/com.hvrglass.ui/Runtime/System/HvrUnifiedSystemDock.cs`、`HvrControlCenterPanel.cs`、`HvrSpatialVirtualKeyboard.cs`
+相关代码：`apps/vr-home/Assets/_App/Scripts/AppController.cs`（及 `.ControlCenter.cs` / `.Voice.cs` / `.AiAgent.cs`）、`Editor/VrHomeSceneCreator.cs`、`UI/VrHomeDashboardPanel.cs`、`packages/com.hvrglass.ui/Runtime/Resources/Shaders/HvrSpatialGlassUI.shader`、`HvrAmbientCinemaDome.shader`、`Controls/HvrSlidingPillIndicator.cs`、`Controls/HvrStaggeredRevealGroup.cs`、`Controls/HvrSpatialButton.cs`、`Controls/HvrGlassScrollView.cs`、`Controls/HvrGlassDisclosureGroup.cs`、`System/HvrUnifiedSystemDock.cs`、`HvrControlCenterPanel.cs`、`HvrSpatialVirtualKeyboard.cs`

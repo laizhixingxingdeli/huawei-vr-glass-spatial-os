@@ -32,6 +32,7 @@ namespace HvrGlass.UI
 
         // Mode 1: Listening / Thinking Slim Wave Pill
         private GameObject _listenPillGo;
+        private HvrGlassGraphic _listenPillGlass;
         private readonly RectTransform[] _waveBars = new RectTransform[5];
         private readonly Image[] _waveBarImgs = new Image[5];
         private Text _listenLabel;
@@ -47,6 +48,7 @@ namespace HvrGlass.UI
 
         // Mode 3: World-Anchored AI Reading Card
         private GameObject _aiCardGo;
+        private HvrGlassGraphic _aiCardGlass;
         private Text _aiBadgeText;
         private RectTransform _aiFollowUpBarFill;
         private Image _aiFollowUpBarImg;
@@ -255,6 +257,7 @@ namespace HvrGlass.UI
                         float pulse = 0.55f + 0.45f * Mathf.Clamp01(_voiceService.LiveAudioLevel01);
                         _aiFollowUpBarFill.anchorMax = new Vector2(pulse, 1f);
                         _aiFollowUpBarImg.color = HvrGlassTheme.AccentPrimary;
+                        _aiCardGlass?.SetFlowBorder(0.55f, 1.9f, HvrGlassTheme.AccentPrimary, HvrGlassTheme.StatusEmerald);
                         _autoHideTimer = Mathf.Max(_autoHideTimer, 7.5f);
                         return;
                     }
@@ -263,10 +266,12 @@ namespace HvrGlass.UI
                         float prog = _voiceService.FollowUpProgress01;
                         _aiFollowUpBarFill.anchorMax = new Vector2(prog, 1f);
                         _aiFollowUpBarImg.color = Color.Lerp(HvrGlassTheme.AccentPrimary, HvrGlassTheme.StatusEmerald, prog);
+                        _aiCardGlass?.SetFlowBorder(0.32f * prog, 1.4f, HvrGlassTheme.StatusEmerald, HvrGlassTheme.AccentPrimary);
                         _autoHideTimer = Mathf.Max(_autoHideTimer, _voiceService.FollowUpRemainingSeconds + 0.5f);
                         return;
                     }
                     _aiFollowUpBarFill.anchorMax = new Vector2(0f, 1f);
+                    _aiCardGlass?.SetFlowBorder(0f);
                 }
             }
 
@@ -289,6 +294,7 @@ namespace HvrGlass.UI
             {
                 _actionLockedThisTurn = false;
                 SwitchMode(HudVisualMode.ListeningPill, worldAnchor: false);
+                _listenPillGlass?.SetFlowBorder(0.72f, 2.2f, HvrGlassTheme.StatusEmerald, HvrGlassTheme.AccentPrimary);
                 _autoHideTimer = 0f;
                 if (_listenLabel != null)
                 {
@@ -301,12 +307,14 @@ namespace HvrGlass.UI
             {
                 _actionLockedThisTurn = false;
                 SwitchMode(HudVisualMode.ListeningPill, worldAnchor: false);
+                _listenPillGlass?.SetFlowBorder(0.82f, 2.8f, HvrGlassTheme.StatusEmerald, HvrGlassTheme.AccentPrimary);
                 _autoHideTimer = 0f;
                 if (_listenLabel != null) _listenLabel.text = "识别中…";
             }
             else if (state == HvrVoiceServiceState.Thinking)
             {
                 SwitchMode(HudVisualMode.ListeningPill, worldAnchor: true);
+                _listenPillGlass?.SetFlowBorder(0.95f, 3.6f, HvrGlassTheme.AccentPrimary, new Color(0.64f, 0.54f, 0.98f, 1f));
                 _autoHideTimer = 0f;
                 if (_listenLabel != null)
                 {
@@ -445,6 +453,7 @@ namespace HvrGlass.UI
                 parent, "ListeningWavePill", Vector2.zero, new Vector2(500f, 60f), 30f,
                 HvrGlassTheme.GlassBasePrimary, HvrGlassTheme.GlassRimEmerald, false);
             _listenPillGo = pill.gameObject;
+            _listenPillGlass = pill.GetComponent<HvrGlassGraphic>();
 
             for (int i = 0; i < 5; i++)
             {
@@ -511,6 +520,7 @@ namespace HvrGlass.UI
                 parent, "AiReadingGlassCard", Vector2.zero, new Vector2(640f, 248f), HvrGlassTheme.RadiusCard,
                 HvrGlassTheme.GlassBasePrimary, HvrGlassTheme.GlassRimAccent, true);
             _aiCardGo = card.gameObject;
+            _aiCardGlass = card.GetComponent<HvrGlassGraphic>();
 
             // Top Follow-Up Breathing Countdown Bar
             RectTransform topTrack = HvrGlassTheme.CreateGlassPanel(

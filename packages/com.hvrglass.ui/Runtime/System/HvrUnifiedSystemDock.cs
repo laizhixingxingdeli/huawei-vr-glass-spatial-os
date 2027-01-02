@@ -21,6 +21,7 @@ namespace HvrGlass.UI
     public sealed class HvrUnifiedSystemDock : MonoBehaviour
     {
         private HvrCanvasFader _fader;
+        private HvrSlidingPillIndicator _activeSlotIndicator;
         private HvrGlassTheme.GlassButtonRefs _btnHome;
         private HvrGlassTheme.GlassButtonRefs _btnBrowser;
         private HvrGlassTheme.GlassButtonRefs _btnCinema3D;
@@ -28,6 +29,9 @@ namespace HvrGlass.UI
         private HvrGlassTheme.GlassButtonRefs _btnVoice;
         private HvrGlassTheme.GlassButtonRefs _btnPassthrough;
         private HvrGlassTheme.GlassButtonRefs _btnControlCenter;
+        private HvrSpatialButton[] _dockButtons;
+        private int _lastHoveredDockIndex = -1;
+        private bool _hasSetActiveAppOnce;
 
         public event Action OnHomeClicked;
         public event Action OnBrowserClicked;
@@ -86,11 +90,18 @@ namespace HvrGlass.UI
                 HvrGlassTheme.GlassRimHighlight,
                 true);
 
-            // Left App Group (4 compact borderless pills)
+            // Shared sliding ice-blue capsule behind the 4 app slots (UI Atlas #84 Sliding Tab Indicator)
+            _activeSlotIndicator = HvrSlidingPillIndicator.Create(pill, "DockActiveSlidePill", 25f, null, null, 0);
+
+            // Left App Group (4 compact borderless pills backed by the shared sliding pill indicator)
             _btnHome = HvrGlassTheme.CreateButton(pill, "DockHome", "主页", HvrIconKind.Home, new Vector2(-248f, 0f), new Vector2(88f, 50f), 16, () => OnHomeClicked?.Invoke(), HvrButtonStyle.Borderless, true);
             _btnBrowser = HvrGlassTheme.CreateButton(pill, "DockBrowser", "影院", HvrIconKind.Browser, new Vector2(-156f, 0f), new Vector2(88f, 50f), 16, () => OnBrowserClicked?.Invoke(), HvrButtonStyle.Borderless, true);
             _btnCinema3D = HvrGlassTheme.CreateButton(pill, "DockCinema3D", "3D", HvrIconKind.Cinema3D, new Vector2(-66f, 0f), new Vector2(84f, 50f), 16, () => OnCinema3DClicked?.Invoke(), HvrButtonStyle.Borderless, true);
             _btnDesktop = HvrGlassTheme.CreateButton(pill, "DockDesktop", "电脑", HvrIconKind.Desktop, new Vector2(22f, 0f), new Vector2(86f, 50f), 16, () => OnDesktopMirrorClicked?.Invoke(), HvrButtonStyle.Borderless, true);
+            _btnHome.Button.UseExternalSelectionPill = true;
+            _btnBrowser.Button.UseExternalSelectionPill = true;
+            _btnCinema3D.Button.UseExternalSelectionPill = true;
+            _btnDesktop.Button.UseExternalSelectionPill = true;
 
             // Subtle glass divider
             HvrGlassTheme.CreateDivider(pill, "DockDivider", new Vector2(74f, 0f), new Vector2(1.5f, 30f));
@@ -102,6 +113,53 @@ namespace HvrGlass.UI
             _btnPassthrough = HvrGlassTheme.CreateButton(pill, "DockPassthrough", string.Empty, HvrIconKind.Passthrough, new Vector2(174f, 0f), new Vector2(52f, 50f), 16, () => OnPassthroughClicked?.Invoke(), HvrButtonStyle.Borderless, true);
 
             _btnControlCenter = HvrGlassTheme.CreateButton(pill, "DockControlCenter", "控制", HvrIconKind.Sliders, new Vector2(248f, 0f), new Vector2(88f, 50f), 16, () => OnControlCenterClicked?.Invoke(), HvrButtonStyle.Borderless, true);
+
+            _dockButtons = new[]
+            {
+                _btnHome.Button,
+                _btnBrowser.Button,
+                _btnCinema3D.Button,
+                _btnDesktop.Button,
+                _btnVoice.Button,
+                _btnPassthrough.Button,
+                _btnControlCenter.Button
+            };
+        }
+
+        private void Update()
+        {
+            if (_dockButtons == null || (_fader != null && !_fader.IsShown)) return;
+
+            int hoveredIdx = -1;
+            for (int i = 0; i < _dockButtons.Length; i++)
+            {
+                if (_dockButtons[i] != null && _dockButtons[i].IsHovered)
+                {
+                    hoveredIdx = i;
+                    break;
+                }
+            }
+
+            if (hoveredIdx == _lastHoveredDockIndex) return;
+            _lastHoveredDockIndex = hoveredIdx;
+
+            // UI Atlas #141 Dock Magnification (optics-safe restrained neighbor lift)
+            for (int i = 0; i < _dockButtons.Length; i++)
+            {
+                HvrSpatialButton btn = _dockButtons[i];
+                if (btn == null) continue;
+                if (hoveredIdx < 0)
+                {
+                    btn.SetExternalHoverBoost(0f, 0f);
+                }
+                else
+                {
+                    int dist = Math.Abs(i - hoveredIdx);
+                    if (dist == 0) btn.SetExternalHoverBoost(0.035f, -3.0f);
+                    else if (dist == 1) btn.SetExternalHoverBoost(0.028f, -2.5f);
+                    else btn.SetExternalHoverBoost(0f, 0f);
+                }
+            }
         }
 
         public void SetActiveApp(HvrActiveAppSlot activeSlot)
@@ -110,6 +168,20 @@ namespace HvrGlass.UI
             _btnBrowser?.SetSelected(activeSlot == HvrActiveAppSlot.Browser);
             _btnCinema3D?.SetSelected(activeSlot == HvrActiveAppSlot.Cinema3D);
             _btnDesktop?.SetSelected(activeSlot == HvrActiveAppSlot.DesktopMirror);
+
+            RectTransform targetRt = activeSlot switch
+            {
+                HvrActiveAppSlot.Home => _btnHome?.Rect,
+                HvrActiveAppSlot.Browser => _btnBrowser?.Rect,
+                HvrActiveAppSlot.Cinema3D => _btnCinema3D?.Rect,
+                HvrActiveAppSlot.DesktopMirror => _btnDesktop?.Rect,
+                _ => _btnHome?.Rect
+            };
+            if (_activeSlotIndicator != null && targetRt != null)
+            {
+                _activeSlotIndicator.MoveTo(targetRt, immediate: !_hasSetActiveAppOnce);
+                _hasSetActiveAppOnce = true;
+            }
         }
 
         public void SyncSystemStates(bool voiceActive, HvrPassthroughMode ptMode, bool controlCenterOpen)

@@ -5,11 +5,20 @@ using UnityEngine.UI;
 namespace HvrGlass.UI
 {
     /// <summary>
-    /// 支持鼠标滚轮、6DoF 摇杆与拖拽的磨砂玻璃垂直滚动容器（用于片库列表、设置长页、AI 长文本阅读）。
+    /// 支持鼠标滚轮、6DoF 摇杆与惯性拖拽（UI Atlas #273 Kinetic Scrolling）的磨砂玻璃垂直滚动容器：
+    /// 松手按指数阻尼滑行、边界柔和橡皮筋回弹、再次按下即刹停（用于片库列表、设置长页、AI 长文本阅读）。
     /// </summary>
     [RequireComponent(typeof(Image))]
-    public sealed class HvrGlassScrollView : MonoBehaviour, IScrollHandler, IBeginDragHandler, IDragHandler, IEndDragHandler
+    public sealed class HvrGlassScrollView : MonoBehaviour,
+        IScrollHandler,
+        IPointerDownHandler,
+        IBeginDragHandler,
+        IDragHandler,
+        IEndDragHandler
     {
+        private const float MomentumDamping = 6.6f;
+        private const float MaxOverscrollPx = 44f;
+
         private RectTransform _viewportRect;
         private RectTransform _contentRect;
         private RectTransform _contentOriginRect;
@@ -21,7 +30,10 @@ namespace HvrGlass.UI
         private float _currentScrollY;
         private float _dragStartPointerY;
         private float _dragStartScrollY;
+        private float _lastDragPointerY;
+        private float _dragVelocityY;
         private bool _isDragging;
+        private bool _isCoasting;
 
         /// <summary>
         /// 位于滚动容器正顶端的零高度锚点节点（Y=0 即视口最顶边，向下为负 Y）：
@@ -120,6 +132,8 @@ namespace HvrGlass.UI
 
         public void ScrollBy(float deltaPixels)
         {
+            _isCoasting = false;
+            _dragVelocityY = 0f;
             _targetScrollY = Mathf.Clamp(_targetScrollY + deltaPixels, 0f, GetMaxScroll());
         }
 
@@ -130,13 +144,27 @@ namespace HvrGlass.UI
             ScrollBy(-eventData.scrollDelta.y * 62f);
         }
 
+        public void OnPointerDown(PointerEventData eventData)
+        {
+            // Tap immediately brakes momentum coast (UI Atlas #273 Kinetic Scrolling spec)
+            if (_isCoasting)
+            {
+                _isCoasting = false;
+                _dragVelocityY = 0f;
+                _targetScrollY = Mathf.Clamp(_currentScrollY, 0f, GetMaxScroll());
+            }
+        }
+
         public void OnBeginDrag(PointerEventData eventData)
         {
             if (_viewportRect == null || eventData == null) return;
             _isDragging = true;
-            _dragStartScrollY = _targetScrollY;
+            _isCoasting = false;
+            _dragVelocityY = 0f;
+            _dragStartScrollY = _currentScrollY;
             Vector3 lp = _viewportRect.InverseTransformPoint(eventData.pointerCurrentRaycast.worldPosition);
             _dragStartPointerY = lp.y;
+            _lastDragPointerY = lp.y;
         }
 
         public void OnDrag(PointerEventData eventData)
@@ -144,19 +172,90 @@ namespace HvrGlass.UI
             if (!_isDragging || _viewportRect == null || eventData == null) return;
             Vector3 lp = _viewportRect.InverseTransformPoint(eventData.pointerCurrentRaycast.worldPosition);
             float dy = lp.y - _dragStartPointerY;
-            _targetScrollY = Mathf.Clamp(_dragStartScrollY + dy, 0f, GetMaxScroll());
+            float frameDy = lp.y - _lastDragPointerY;
+            _lastDragPointerY = lp.y;
+
+            float dt = Mathf.Max(Time.unscaledDeltaTime, 0.004f);
+            float instVel = Mathf.Clamp(frameDy / dt, -2400f, 2400f);
+            _dragVelocityY = Mathf.Lerp(_dragVelocityY, instVel, 0.45f);
+
+            float raw = _dragStartScrollY + dy;
+            float maxScroll = GetMaxScroll();
+            if (raw < 0f)
+            {
+                raw = -MaxOverscrollPx * (1f - Mathf.Exp(raw / (MaxOverscrollPx * 2.2f)));
+            }
+            else if (raw > maxScroll)
+            {
+                float over = raw - maxScroll;
+                raw = maxScroll + MaxOverscrollPx * (1f - Mathf.Exp(-over / (MaxOverscrollPx * 2.2f)));
+            }
+
+            _targetScrollY = raw;
+            _currentScrollY = raw;
+            ApplyScrollGeometry();
         }
 
         public void OnEndDrag(PointerEventData eventData)
         {
             _isDragging = false;
+            float maxScroll = GetMaxScroll();
+            if (_currentScrollY < 0f || _currentScrollY > maxScroll)
+            {
+                _dragVelocityY = 0f;
+                _isCoasting = false;
+                _targetScrollY = Mathf.Clamp(_currentScrollY, 0f, maxScroll);
+            }
+            else if (Mathf.Abs(_dragVelocityY) > 36f)
+            {
+                _isCoasting = true;
+            }
+            else
+            {
+                _dragVelocityY = 0f;
+                _targetScrollY = Mathf.Clamp(_currentScrollY, 0f, maxScroll);
+            }
         }
 
         private void Update()
         {
-            if (Mathf.Abs(_currentScrollY - _targetScrollY) > 0.05f)
+            float dt = Time.unscaledDeltaTime;
+            float maxScroll = GetMaxScroll();
+
+            if (_isCoasting && !_isDragging)
             {
-                _currentScrollY = Mathf.Lerp(_currentScrollY, _targetScrollY, 1f - Mathf.Exp(-16f * Time.unscaledDeltaTime));
+                _currentScrollY += _dragVelocityY * dt;
+                _dragVelocityY *= Mathf.Exp(-MomentumDamping * dt);
+
+                if (_currentScrollY < 0f || _currentScrollY > maxScroll)
+                {
+                    _currentScrollY = Mathf.Clamp(_currentScrollY, -MaxOverscrollPx * 0.45f, maxScroll + MaxOverscrollPx * 0.45f);
+                    _dragVelocityY *= 0.35f;
+                    if (Mathf.Abs(_dragVelocityY) < 40f)
+                    {
+                        _isCoasting = false;
+                        _dragVelocityY = 0f;
+                        _targetScrollY = Mathf.Clamp(_currentScrollY, 0f, maxScroll);
+                    }
+                }
+                else if (Mathf.Abs(_dragVelocityY) < 12f)
+                {
+                    _isCoasting = false;
+                    _dragVelocityY = 0f;
+                    _targetScrollY = Mathf.Clamp(_currentScrollY, 0f, maxScroll);
+                }
+
+                ApplyScrollGeometry();
+                return;
+            }
+
+            if (!_isDragging && Mathf.Abs(_currentScrollY - _targetScrollY) > 0.05f)
+            {
+                _currentScrollY = Mathf.Lerp(_currentScrollY, _targetScrollY, 1f - Mathf.Exp(-16f * dt));
+                if (Mathf.Abs(_currentScrollY - _targetScrollY) <= 0.05f)
+                {
+                    _currentScrollY = _targetScrollY;
+                }
                 ApplyScrollGeometry();
             }
         }
