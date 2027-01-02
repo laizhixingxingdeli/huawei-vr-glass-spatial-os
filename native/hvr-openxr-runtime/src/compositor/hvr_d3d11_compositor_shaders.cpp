@@ -2,7 +2,10 @@
 #include "../core/hvr_logger.h"
 
 #include <d3dcompiler.h>
+#include <cstdio>
+#include <cstring>
 #include <string>
+#include <vector>
 
 namespace hvr {
 
@@ -460,7 +463,169 @@ float4 main(PSIn i) : SV_TARGET {
 }
 )";
 
-bool CompileShaderBlob(const std::string& src, const char* target, ID3DBlob** out_blob, std::string& out_err) {
+struct DxbcCacheHeader {
+    char magic[8];
+    uint64_t source_hash;
+    uint32_t bytecode_size;
+    uint32_t payload_fnv32;
+};
+
+uint64_t Fnv1a64(const void* data, size_t len, uint64_t seed = 14695981039346656037ULL) {
+    const auto* p = static_cast<const uint8_t*>(data);
+    uint64_t h = seed;
+    for (size_t i = 0; i < len; ++i) {
+        h ^= static_cast<uint64_t>(p[i]);
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+uint32_t Fnv1a32(const void* data, size_t len) {
+    const auto* p = static_cast<const uint8_t*>(data);
+    uint32_t h = 2166136261u;
+    for (size_t i = 0; i < len; ++i) {
+        h ^= static_cast<uint32_t>(p[i]);
+        h *= 16777619u;
+    }
+    return h;
+}
+
+std::string ResolveShaderCacheDir() {
+    std::string env_dir = Logger::GetEnvString("HVR_SHADER_CACHE_DIR");
+    if (!env_dir.empty()) {
+        std::wstring wd = Utf8ToWideSmart(env_dir);
+        CreateDirectoryW(wd.c_str(), nullptr);
+        return env_dir;
+    }
+
+    std::string mod_cache = Logger::GetModuleDirectory() + "\\shader_cache";
+    std::wstring wmod = Utf8ToWideSmart(mod_cache);
+    if (!wmod.empty() && (CreateDirectoryW(wmod.c_str(), nullptr) || GetLastError() == ERROR_ALREADY_EXISTS)) {
+        return mod_cache;
+    }
+
+    wchar_t tmp_buf[MAX_PATH]{};
+    DWORD n = GetTempPathW(MAX_PATH, tmp_buf);
+    if (n > 0 && n < MAX_PATH) {
+        std::wstring wtmp = std::wstring(tmp_buf) + L"hvr_shader_cache";
+        CreateDirectoryW(wtmp.c_str(), nullptr);
+        int utf8_len = WideCharToMultiByte(CP_UTF8, 0, wtmp.c_str(), -1, nullptr, 0, nullptr, nullptr);
+        if (utf8_len > 1) {
+            std::string out(static_cast<size_t>(utf8_len - 1), '\0');
+            WideCharToMultiByte(CP_UTF8, 0, wtmp.c_str(), -1, out.data(), utf8_len, nullptr, nullptr);
+            return out;
+        }
+    }
+    return {};
+}
+
+bool TryLoadCachedShaderBlob(const std::string& cache_path, uint64_t expected_hash, ID3DBlob** out_blob) {
+    if (cache_path.empty() || !out_blob) return false;
+    std::wstring wp = Utf8ToWideSmart(cache_path);
+    if (wp.empty()) return false;
+
+    HANDLE hf = CreateFileW(
+        wp.c_str(), GENERIC_READ,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hf == INVALID_HANDLE_VALUE) return false;
+
+    LARGE_INTEGER sz{};
+    if (!GetFileSizeEx(hf, &sz) || sz.QuadPart <= static_cast<LONGLONG>(sizeof(DxbcCacheHeader)) ||
+        sz.QuadPart > (8LL * 1024 * 1024)) {
+        CloseHandle(hf);
+        return false;
+    }
+
+    std::vector<uint8_t> raw(static_cast<size_t>(sz.QuadPart));
+    DWORD read_total = 0;
+    while (read_total < static_cast<DWORD>(sz.QuadPart)) {
+        DWORD chunk = 0;
+        if (!ReadFile(hf, raw.data() + read_total, static_cast<DWORD>(sz.QuadPart) - read_total, &chunk, nullptr) || chunk == 0) {
+            CloseHandle(hf);
+            return false;
+        }
+        read_total += chunk;
+    }
+    CloseHandle(hf);
+
+    DxbcCacheHeader hdr{};
+    std::memcpy(&hdr, raw.data(), sizeof(hdr));
+    if (std::memcmp(hdr.magic, "HVRDXBC1", 8) != 0 ||
+        hdr.source_hash != expected_hash ||
+        hdr.bytecode_size == 0 ||
+        sizeof(hdr) + hdr.bytecode_size != raw.size()) {
+        return false;
+    }
+
+    const uint8_t* payload = raw.data() + sizeof(hdr);
+    if (Fnv1a32(payload, hdr.bytecode_size) != hdr.payload_fnv32) {
+        return false;
+    }
+
+    ID3DBlob* blob = nullptr;
+    if (FAILED(D3DCreateBlob(hdr.bytecode_size, &blob)) || !blob) {
+        return false;
+    }
+    std::memcpy(blob->GetBufferPointer(), payload, hdr.bytecode_size);
+    *out_blob = blob;
+    return true;
+}
+
+void SaveCachedShaderBlob(const std::string& cache_path, uint64_t source_hash, ID3DBlob* blob) {
+    if (cache_path.empty() || !blob || blob->GetBufferSize() == 0) return;
+    DxbcCacheHeader hdr{};
+    std::memcpy(hdr.magic, "HVRDXBC1", 8);
+    hdr.source_hash = source_hash;
+    hdr.bytecode_size = static_cast<uint32_t>(blob->GetBufferSize());
+    hdr.payload_fnv32 = Fnv1a32(blob->GetBufferPointer(), blob->GetBufferSize());
+
+    std::string tmp = cache_path + ".tmp." + std::to_string(GetCurrentProcessId());
+    std::wstring wtmp = Utf8ToWideSmart(tmp);
+    std::wstring wdst = Utf8ToWideSmart(cache_path);
+    if (wtmp.empty() || wdst.empty()) return;
+
+    HANDLE hf = CreateFileW(wtmp.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hf == INVALID_HANDLE_VALUE) return;
+
+    DWORD w1 = 0, w2 = 0;
+    BOOL ok1 = WriteFile(hf, &hdr, sizeof(hdr), &w1, nullptr);
+    BOOL ok2 = ok1 && WriteFile(hf, blob->GetBufferPointer(), hdr.bytecode_size, &w2, nullptr);
+    CloseHandle(hf);
+    if (!ok2 || w1 != sizeof(hdr) || w2 != hdr.bytecode_size) {
+        DeleteFileW(wtmp.c_str());
+        return;
+    }
+    if (!MoveFileExW(wtmp.c_str(), wdst.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+        DeleteFileW(wtmp.c_str());
+    }
+}
+
+bool CompileShaderBlob(
+    const char* cache_tag,
+    const std::string& src,
+    const char* target,
+    ID3DBlob** out_blob,
+    std::string& out_err,
+    bool* out_cache_hit = nullptr) {
+    if (out_cache_hit) *out_cache_hit = false;
+
+    uint64_t h = Fnv1a64(target, std::strlen(target));
+    h = Fnv1a64("|L3|", 4, h);
+    h = Fnv1a64(src.data(), src.size(), h);
+
+    std::string cache_path;
+    std::string cache_dir = ResolveShaderCacheDir();
+    if (!cache_dir.empty() && cache_tag && cache_tag[0] != '\0') {
+        char fname[96]{};
+        std::snprintf(fname, sizeof(fname), "\\hvr_%s_%016llx.dxbc", cache_tag, static_cast<unsigned long long>(h));
+        cache_path = cache_dir + fname;
+        if (TryLoadCachedShaderBlob(cache_path, h, out_blob)) {
+            if (out_cache_hit) *out_cache_hit = true;
+            return true;
+        }
+    }
+
     ID3DBlob* err = nullptr;
     HRESULT hr = D3DCompile(
         src.data(), src.size(), nullptr, nullptr, nullptr,
@@ -475,19 +640,25 @@ bool CompileShaderBlob(const std::string& src, const char* target, ID3DBlob** ou
         return false;
     }
     if (err) err->Release();
+    if (!cache_path.empty() && out_blob && *out_blob) {
+        SaveCachedShaderBlob(cache_path, h, *out_blob);
+    }
     return true;
 }
 
 } // namespace
 
-bool D3D11StereoCompositor::SelfTestCompileShaders(std::string& out_error) {
+bool D3D11StereoCompositor::SelfTestCompileShaders(std::string& out_error, int* out_cache_hits) {
     ID3DBlob* vs = nullptr;
     ID3DBlob* ps2d = nullptr;
     ID3DBlob* psArr = nullptr;
+    bool hit1 = false, hit2 = false, hit3 = false;
 
-    bool ok = CompileShaderBlob(kDistortionVsHlsl, "vs_5_0", &vs, out_error);
-    if (ok) ok = CompileShaderBlob(std::string(kDistortionPsCommon) + kDistortionPsTex2D, "ps_5_0", &ps2d, out_error);
-    if (ok) ok = CompileShaderBlob(std::string(kDistortionPsCommon) + kDistortionPsTex2DArray, "ps_5_0", &psArr, out_error);
+    bool ok = CompileShaderBlob("dist_vs", kDistortionVsHlsl, "vs_5_0", &vs, out_error, &hit1);
+    if (ok) ok = CompileShaderBlob("dist_ps2d", std::string(kDistortionPsCommon) + kDistortionPsTex2D, "ps_5_0", &ps2d, out_error, &hit2);
+    if (ok) ok = CompileShaderBlob("dist_psarr", std::string(kDistortionPsCommon) + kDistortionPsTex2DArray, "ps_5_0", &psArr, out_error, &hit3);
+
+    if (out_cache_hits) *out_cache_hits = (hit1 ? 1 : 0) + (hit2 ? 1 : 0) + (hit3 ? 1 : 0);
 
     SafeRelease(vs);
     SafeRelease(ps2d);
@@ -496,26 +667,32 @@ bool D3D11StereoCompositor::SelfTestCompileShaders(std::string& out_error) {
 }
 
 bool D3D11StereoCompositor::CompileDistortionShaders() {
+    const int64_t t0_ns = GetMonotonicTimeNs();
     std::string err;
     ID3DBlob* vs_blob = nullptr;
     ID3DBlob* ps2d_blob = nullptr;
     ID3DBlob* psarr_blob = nullptr;
+    bool hit1 = false, hit2 = false, hit3 = false;
 
-    if (!CompileShaderBlob(kDistortionVsHlsl, "vs_5_0", &vs_blob, err)) {
+    if (!CompileShaderBlob("dist_vs", kDistortionVsHlsl, "vs_5_0", &vs_blob, err, &hit1)) {
         HVR_LOG_ERROR("Compositor", "VS compile failed: %s", err.c_str());
         return false;
     }
-    if (!CompileShaderBlob(std::string(kDistortionPsCommon) + kDistortionPsTex2D, "ps_5_0", &ps2d_blob, err)) {
+    if (!CompileShaderBlob("dist_ps2d", std::string(kDistortionPsCommon) + kDistortionPsTex2D, "ps_5_0", &ps2d_blob, err, &hit2)) {
         HVR_LOG_ERROR("Compositor", "PS2D compile failed: %s", err.c_str());
         SafeRelease(vs_blob);
         return false;
     }
-    if (!CompileShaderBlob(std::string(kDistortionPsCommon) + kDistortionPsTex2DArray, "ps_5_0", &psarr_blob, err)) {
+    if (!CompileShaderBlob("dist_psarr", std::string(kDistortionPsCommon) + kDistortionPsTex2DArray, "ps_5_0", &psarr_blob, err, &hit3)) {
         HVR_LOG_ERROR("Compositor", "PS2DArray compile failed: %s", err.c_str());
         SafeRelease(vs_blob);
         SafeRelease(ps2d_blob);
         return false;
     }
+
+    const int cache_hits = (hit1 ? 1 : 0) + (hit2 ? 1 : 0) + (hit3 ? 1 : 0);
+    const double elapsed_ms = static_cast<double>(GetMonotonicTimeNs() - t0_ns) * 1e-6;
+    HVR_LOG_INFO("Compositor", "Distortion shaders ready in %.2fms (DXBC cache hits=%d/3)", elapsed_ms, cache_hits);
 
     HRESULT hr1 = device_->CreateVertexShader(vs_blob->GetBufferPointer(), vs_blob->GetBufferSize(), nullptr, &vs_);
     HRESULT hr2 = device_->CreatePixelShader(ps2d_blob->GetBufferPointer(), ps2d_blob->GetBufferSize(), nullptr, &ps_tex2d_);

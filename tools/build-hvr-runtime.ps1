@@ -53,6 +53,7 @@ $CoreSources = @(
     "src\hardware\hvr_controller_pnp_eskf.cpp",
     "src\hardware\hvr_controller_tracker.cpp",
     "src\hardware\hvr_cv10_buttons.cpp",
+    "src\hardware\hvr_recenter_handoff.cpp",
     "src\hardware\hvr_imu_tracker.cpp",
     "src\compositor\hvr_display_discovery.cpp",
     "src\compositor\hvr_d3d11_compositor_shaders.cpp",

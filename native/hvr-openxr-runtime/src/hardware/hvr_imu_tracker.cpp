@@ -7,6 +7,7 @@
 #include <avrt.h>
 
 #include "hvr_imu_tracker.h"
+#include "hvr_recenter_handoff.h"
 #include "../core/hvr_logger.h"
 
 #include <chrono>
@@ -329,6 +330,22 @@ bool HvrHeadsetTracker::Start(const HvrHidProtocolConfig& hid_cfg, float standin
         filtered_vio_init_ = false;
     }
 
+    // Inherit cross-process recenter yaw & XZ origin if handed off within 15s
+    {
+        std::string handoff_path = ResolveRecenterHandoffPath(telemetry_path_);
+        HvrRecenterHandoffState inherited{};
+        int64_t age_ms = -1;
+        if (LoadRecenterHandoffIfFresh(handoff_path, 15000, inherited, &age_ms)) {
+            std::lock_guard<std::mutex> lock(pose_mutex_);
+            recenter_yaw_rad_ = inherited.recenter_yaw_rad;
+            recenter_pos_offset_ = {inherited.pos_offset_x, 0.0f, inherited.pos_offset_z};
+            HVR_LOG_INFO("Tracker", "Inherited cross-process recenter yaw=%.1f deg pos=(%.3f,%.3f) age=%lldms",
+                         inherited.recenter_yaw_rad * kRadToDeg,
+                         inherited.pos_offset_x, inherited.pos_offset_z,
+                         static_cast<long long>(age_ms));
+        }
+    }
+
     // Optional pluggable 6DoF SLAM DLL (e.g. Basalt VIO)
     if (!cfg_.slam_plugin_dll.empty()) {
         std::string calib = ResolveConfigFile("HVR_CALIBRATION_JSON", "hvr_calibration_default.json");
@@ -409,7 +426,19 @@ void HvrHeadsetTracker::StopCamera6DoF() {
 }
 
 void HvrHeadsetTracker::Stop() {
-    running_.store(false);
+    const bool was_running = running_.exchange(false);
+    if (was_running) {
+        float yaw = 0.0f;
+        HvrVec3 pos_off{0.0f, 0.0f, 0.0f};
+        {
+            std::lock_guard<std::mutex> lock(pose_mutex_);
+            yaw = recenter_yaw_rad_;
+            pos_off = recenter_pos_offset_;
+        }
+        SaveRecenterHandoff(
+            ResolveRecenterHandoffPath(telemetry_path_),
+            yaw, pos_off.x, pos_off.z, reclined_mode_.load());
+    }
     cv10_buttons_.Stop();
     hid_.CancelPendingIo();
     if (hid_thread_.joinable()) hid_thread_.join();
@@ -934,6 +963,18 @@ void HvrHeadsetTracker::Recenter() {
         recenter_pos_offset_ = {src.position.x, 0.0f, src.position.z};
     }
     controller_tracker_.AlignYawToHead(raw_head_ori, false);
+    {
+        float yaw = 0.0f;
+        HvrVec3 pos_off{0.0f, 0.0f, 0.0f};
+        {
+            std::lock_guard<std::mutex> lock(pose_mutex_);
+            yaw = recenter_yaw_rad_;
+            pos_off = recenter_pos_offset_;
+        }
+        SaveRecenterHandoff(
+            ResolveRecenterHandoffPath(telemetry_path_),
+            yaw, pos_off.x, pos_off.z, reclined_mode_.load());
+    }
     HVR_LOG_INFO("Tracker", "Recentered yaw=%.1f deg (6DoF origin + controller yaw aligned)", recenter_yaw_rad_ * kRadToDeg);
 }
 
