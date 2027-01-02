@@ -152,6 +152,7 @@ namespace HvrGlass.Player
             else if (UnityEngine.Input.GetKeyDown(KeyCode.PageUp)) AdjustDomeZoom(0.05f);
             else if (UnityEngine.Input.GetKeyDown(KeyCode.PageDown)) AdjustDomeZoom(-0.05f);
             else if (UnityEngine.Input.GetKeyDown(KeyCode.Backspace)) ResetStereoComfort();
+            else if (UnityEngine.Input.GetKeyDown(KeyCode.Home)) ReturnToVrHome();
             else if (UnityEngine.Input.GetKeyDown(KeyCode.Escape))
             {
                 if (_voiceService != null && _voiceService.IsSpeaking)
