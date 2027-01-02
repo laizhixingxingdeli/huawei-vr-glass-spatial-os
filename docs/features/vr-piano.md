@@ -20,14 +20,15 @@
 
 1. 构建与冒烟自测：`.\tools\build-vr-piano.ps1 -RunSelfTest`
 2. 启动（自研 OpenXR 直连，零 SteamVR）：
-   - 戴头显直出：`.\tools\launch-vr-piano-direct.ps1`
-   - 桌面预览窗口调试：`.\tools\launch-vr-piano-direct.ps1 -CompositorMode preview`
+   - 通过空间主页一键进入：启动 `vr-home`（`.\tools\hvr-shell-host.ps1`）→ 点击大厅右下「空间钢琴」卡片或按数字键 `3`；弹完按 `Home` 或 `Esc` 自动返回空间主页；
+   - 独立启动（戴头显直出）：`.\tools\launch-vr-piano-direct.ps1`
+   - 独立启动（桌面预览窗调试）：`.\tools\launch-vr-piano-direct.ps1 -CompositorMode preview`
 3. 弹奏键位与快捷键：
    - **低八度 `C4–B4`**：白键 `Z X C V B N M`，黑键 `S D G H J`
    - **高八度 `C5–C6`**：白键 `Q W E R T Y U I`，黑键 `2 3 5 6 7`
    - **延音踏板**：按住 `Space`｜**升降八度**：`-` / `=`
    - **开始/暂停**：`Enter`｜**切模式**：`Tab`｜**切歌**：`←` / `→`｜**变速**：`[` / `]`｜**自动演示**：`F9`
-   - **重居中**：`F5` 或鼠标中键｜**高度微调**：`↑` / `↓`｜**距离微调**：`PgUp` / `PgDn`｜**退出**：`Esc`
+   - **重居中**：`F5` 或鼠标中键｜**高度微调**：`↑` / `↓`｜**距离微调**：`PgUp` / `PgDn`｜**返回主页 / 退出**：`Home` / `Esc`
 
 ---
 
