@@ -27,6 +27,11 @@ namespace HvrApps.VrHome
 
         private void HandleAudioDuckingChanged(float duckRatio)
         {
+            if (IsEmbeddedCinemaActive)
+            {
+                _embeddedCinema.HandleAudioDucking(duckRatio);
+                return;
+            }
             if (_embeddedBrowser != null && _embeddedBrowser.IsActive)
             {
                 _embeddedBrowser.SetAudioDuckRatio(duckRatio);
@@ -36,11 +41,20 @@ namespace HvrApps.VrHome
         private void HandleVoiceStateChanged(HvrVoiceServiceState state, string msg)
         {
             SyncVoiceAndPassthroughUi();
+            if (IsEmbeddedCinemaActive)
+            {
+                _embeddedCinema.ForwardVoiceStateChanged(state, msg);
+            }
         }
 
         private void HandleVoiceTranscriptReady(string transcript, float latencyMs)
         {
             SyncVoiceAndPassthroughUi();
+            if (IsEmbeddedCinemaActive)
+            {
+                _embeddedCinema.ForwardVoiceTranscript(transcript, latencyMs);
+                return;
+            }
             bool browserOpen = _embeddedBrowser != null && _embeddedBrowser.IsActive;
 
             // Voice Dictation directly into active WebView2 search input!

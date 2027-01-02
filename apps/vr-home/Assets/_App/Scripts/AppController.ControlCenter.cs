@@ -318,8 +318,7 @@ namespace HvrApps.VrHome
             else if (Input.GetKeyDown(KeyCode.U)) ToggleReclinedMode();
             else if (Input.GetKeyDown(KeyCode.Alpha1))
             {
-                VrHomeAppEntry player = _catalog?.FindAppById("vr-player");
-                if (player != null) LaunchApp(player, null);
+                EnterEmbeddedCinema(null, fromBrowser: false, openBrowserDrawerIfEmpty: true);
             }
             else if (Input.GetKeyDown(KeyCode.Alpha2)) EnterEmbeddedBrowser(null);
             else if (Input.GetKeyDown(KeyCode.O)) PickVideoAndLaunchPlayer();
@@ -353,7 +352,14 @@ namespace HvrApps.VrHome
         private void ScheduleQuitForHandoff()
         {
             if (Application.isEditor) return;
-            _pendingQuitDelay = 0.18f;
+            if (_transitionFader != null)
+            {
+                _transitionFader.FadeToBlackAndInvoke(0.06f, PerformSafeQuit);
+            }
+            else
+            {
+                PerformSafeQuit();
+            }
         }
 
         private static void PerformSafeQuit()

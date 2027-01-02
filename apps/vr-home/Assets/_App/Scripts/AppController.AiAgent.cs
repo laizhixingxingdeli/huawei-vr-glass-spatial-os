@@ -91,6 +91,11 @@ namespace HvrApps.VrHome
         private void HandleAiResponseReady(HvrAiAssistantResponse resp)
         {
             SyncVoiceAndPassthroughUi();
+            if (IsEmbeddedCinemaActive)
+            {
+                _embeddedCinema.ForwardAiResponse(resp);
+                return;
+            }
             if (resp != null && resp.actions != null && resp.actions.Length > 0)
             {
                 ExecuteAiAgentActions(resp.actions);

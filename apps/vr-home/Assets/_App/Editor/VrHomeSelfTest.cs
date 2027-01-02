@@ -2,11 +2,13 @@ using System;
 using System.IO;
 using System.Text;
 using HvrApps.VrHome.Browser;
+using HvrApps.VrHome.Cinema;
 using HvrApps.VrHome.Desktop;
 using HvrApps.VrHome.Driver;
 using HvrApps.VrHome.Launcher;
 using HvrApps.VrHome.UI;
 using HvrGlass.Input;
+using HvrGlass.Player.Playback;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
@@ -128,10 +130,39 @@ namespace HvrApps.VrHome.Editor
                 cinema.Initialize(null);
                 AssertTrue(!cinema.IsActive, "Curved desktop screen initializes (inactive)");
 
+                var fader = testRoot.AddComponent<VrSpatialTransitionFader>();
+                fader.Initialize();
+                var embeddedCinema = testRoot.AddComponent<VrHomeEmbeddedCinemaHost>();
+                embeddedCinema.Initialize(null, fader, null, null, null);
+                AssertTrue(!embeddedCinema.IsCinemaActive && embeddedCinema.CinemaController != null,
+                    "Embedded 3D cinema host initializes dormant with zero active decoder");
+                embeddedCinema.EnterCinema(null, fromBrowser: false, openBrowserDrawerIfEmpty: false, immediate: true);
+                AssertTrue(embeddedCinema.IsCinemaActive && embeddedCinema.CinemaController.VideoBackend != null,
+                    "Embedded 3D cinema hot-switches active in-process");
+                embeddedCinema.ExitCinema(VrHomeEmbeddedCinemaHost.ExitDestination.Home, null, immediate: true);
+                AssertTrue(!embeddedCinema.IsCinemaActive && embeddedCinema.CinemaController.VideoBackend == null,
+                    "Exiting embedded 3D cinema releases video decoder immediately");
+
                 AssertTrue(HvrDesktopCaptureNative.hvr_cap_get_render_event_func() != IntPtr.Zero,
                     "hvr_desktop_capture.dll loads and exports RenderEvent");
                 AssertTrue(HvrVrBrowserNative.hvr_browser_get_render_event_func() != IntPtr.Zero,
                     "hvr_vr_browser.dll loads and exports RenderEvent");
+                AssertTrue(HvrDxvaPlayerNative.hvr_dxva_get_render_event_func() != IntPtr.Zero,
+                    "hvr_dxva_player.dll loads from com.hvrglass.player and exports RenderEvent");
+
+                string snapRoot = Path.Combine(Path.GetTempPath(), "hvr_resume_snap_" + Guid.NewGuid().ToString("N"));
+                try
+                {
+                    bool saved = VrHomeSessionSnapshot.SaveBeforeExternalLaunch(snapRoot, "Browser", "https://www.bilibili.com/video/BV1test");
+                    bool restored = VrHomeSessionSnapshot.TryConsumeResumeSnapshot(snapRoot, out VrHomeResumeSnapshot snap);
+                    bool consumedOnce = !VrHomeSessionSnapshot.TryConsumeResumeSnapshot(snapRoot, out _);
+                    AssertTrue(saved && restored && consumedOnce && snap.surface == "Browser" && snap.browser_url.Contains("BV1test"),
+                        "VrHomeSessionSnapshot saves, restores, and consumes one-shot resume state");
+                }
+                finally
+                {
+                    try { if (Directory.Exists(snapRoot)) Directory.Delete(snapRoot, true); } catch { }
+                }
             }
             finally
             {

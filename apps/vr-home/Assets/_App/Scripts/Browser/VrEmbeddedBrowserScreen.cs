@@ -92,6 +92,8 @@ namespace HvrApps.VrHome.Browser
         private int _currentWebZoomPct = 175;
 
         public bool IsActive => _isActive;
+        public bool IsNativeBrowserAlive => _browserHandle != IntPtr.Zero;
+        public bool IsMuted => _isMuted;
         public bool IsHudVisible => _hudVisible;
         public bool IsComfortDrawerVisible => _controller != null && _controller.IsControlCenterOpen;
         public bool IsVirtualKeyboardOpen => _virtualKeyboard != null && _virtualKeyboard.IsKeyboardOpen;
@@ -172,6 +174,60 @@ namespace HvrApps.VrHome.Browser
                 HvrUnifiedInputManager.SuppressKeyboardSelect = false;
                 _virtualKeyboard?.HideAll(immediate: true);
             }
+        }
+
+        /// <summary>
+        /// 同进程切入 3D 影院时的浏览器后台保活：静音并暂停网页视频与纹理采集，但不销毁 WebView2 实例，保留当前页面与滚动位置。
+        /// </summary>
+        public void SuspendForBackgroundCinema(out bool wasMuted)
+        {
+            wasMuted = _isMuted;
+            _isActive = false;
+            if (_root != null) _root.SetActive(false);
+
+            if (_browserHandle != IntPtr.Zero)
+            {
+                HvrVrBrowserNative.hvr_browser_set_capture_paused(_browserHandle, 1);
+                HvrVrBrowserNative.hvr_browser_set_muted(_browserHandle, 1);
+                HvrVrBrowserNative.hvr_browser_eval_js(
+                    _browserHandle,
+                    "document.querySelectorAll('video').forEach(function(v){try{v.pause();}catch(e){}});");
+            }
+            _isMuted = true;
+            HvrUnifiedInputManager.SuppressKeyboardSelect = false;
+            _virtualKeyboard?.HideAll(immediate: true);
+        }
+
+        /// <summary>
+        /// 从同进程 3D 影院返回浏览器：秒回保活中的原页面与滚动位置，恢复此前静音状态。
+        /// </summary>
+        public void ResumeFromBackgroundCinema(bool restoreMuted, string optionalNavigateUrl = null)
+        {
+            _isActive = true;
+            if (_root != null) _root.SetActive(true);
+            _isMuted = restoreMuted;
+
+            if (_browserHandle != IntPtr.Zero)
+            {
+                HvrVrBrowserNative.hvr_browser_set_capture_paused(_browserHandle, 0);
+                HvrVrBrowserNative.hvr_browser_set_muted(_browserHandle, restoreMuted ? 1 : 0);
+                if (!string.IsNullOrWhiteSpace(optionalNavigateUrl))
+                {
+                    NavigateTo(optionalNavigateUrl);
+                }
+            }
+            else
+            {
+                EnsureNativeBrowserStarted(string.IsNullOrWhiteSpace(optionalNavigateUrl) ? _currentUrl : optionalNavigateUrl);
+                if (_browserHandle != IntPtr.Zero)
+                {
+                    HvrVrBrowserNative.hvr_browser_set_muted(_browserHandle, restoreMuted ? 1 : 0);
+                }
+            }
+
+            RecenterScreenToGaze();
+            SetHudVisible(true, immediate: true);
+            _virtualKeyboard?.HideAll(immediate: true);
         }
 
         public void RefreshComfortSlidersLive()
@@ -528,8 +584,8 @@ namespace HvrApps.VrHome.Browser
             {
                 HvrVrBrowserNative.hvr_browser_export_cookies(_browserHandle, null);
             }
-            ShowToast("正在送入真 3D 影院流播...", 2.5f);
-            _controller?.LaunchPlayerWithVideo(url);
+            ShowToast("正在原地热切至 3D 影院（浏览器后台静音保活）...", 2.2f);
+            _controller?.EnterEmbeddedCinema(url, fromBrowser: true);
         }
 
         public void RecenterScreenToGaze()
