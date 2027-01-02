@@ -78,14 +78,11 @@ namespace HvrApps.VrHome.Browser
         private bool _hudVisible = true;
         private bool _lightsOut;
         private bool _isMuted;
-        private bool _wasHoveringScreen;
-        private bool _wasLeftDownOnScreen;
+        private HvrSurfaceClickStabilizer _clickStabilizer;
         private bool _wasRightDownOnScreen;
         private bool _wasInputFocused;
         private bool _isSixDofGrabbingScreen;
         private Vector3 _sixDofGrabPrevDir;
-        private float _lastSentU = -1f;
-        private float _lastSentV = -1f;
         private float _metaPollTimer;
         private string _currentUrl = "https://www.bilibili.com";
         private string _currentTitle = "Bilibili";
@@ -169,6 +166,8 @@ namespace HvrApps.VrHome.Browser
                 {
                     HvrVrBrowserNative.hvr_browser_set_capture_paused(_browserHandle, 1);
                 }
+                _clickStabilizer.Reset();
+                _wasRightDownOnScreen = false;
                 HvrUnifiedInputManager.SuppressKeyboardSelect = false;
                 _virtualKeyboard?.HideAll(immediate: true);
             }
@@ -867,26 +866,34 @@ namespace HvrApps.VrHome.Browser
             {
                 float u = Mathf.Clamp01(hit.textureCoord.x);
                 float v = Mathf.Clamp01(1.0f - hit.textureCoord.y);
-                int leftHeld = ptr.SelectHeld ? 1 : 0;
+                float surfW = _texWidth > 0 ? _texWidth : BrowserWidth;
+                float surfH = _texHeight > 0 ? _texHeight : BrowserHeight;
 
-                if (!_wasHoveringScreen || Mathf.Abs(u - _lastSentU) > 0.0005f || Mathf.Abs(v - _lastSentV) > 0.0005f)
+                HvrSurfaceClickStabilizer.Actions act = _clickStabilizer.UpdateOnSurface(
+                    u, v,
+                    ptr.SelectDown, ptr.SelectHeld, ptr.SelectUp,
+                    ptr.IsSpatialMouse,
+                    surfW, surfH,
+                    Time.unscaledTime);
+
+                if (act.SendHoverMove)
                 {
-                    _wasHoveringScreen = true;
-                    _lastSentU = u;
-                    _lastSentV = v;
-                    HvrVrBrowserNative.hvr_browser_send_mouse(_browserHandle, HvrVrBrowserNative.MouseMove, u, v, 0, leftHeld);
+                    HvrVrBrowserNative.hvr_browser_send_mouse(_browserHandle, HvrVrBrowserNative.MouseMove, act.HoverU, act.HoverV, 0, 0);
+                }
+                if (act.SendLeftDown)
+                {
+                    HvrVrBrowserNative.hvr_browser_send_mouse(_browserHandle, HvrVrBrowserNative.MouseLeftDown, act.DownU, act.DownV, 0, 1);
+                }
+                if (act.SendDragMove)
+                {
+                    HvrVrBrowserNative.hvr_browser_send_mouse(_browserHandle, HvrVrBrowserNative.MouseMove, act.DragU, act.DragV, 0, 1);
+                }
+                if (act.SendLeftUp)
+                {
+                    HvrVrBrowserNative.hvr_browser_send_mouse(_browserHandle, HvrVrBrowserNative.MouseLeftUp, act.UpU, act.UpV, 0, 0);
                 }
 
-                if (ptr.SelectDown)
-                {
-                    _wasLeftDownOnScreen = true;
-                    HvrVrBrowserNative.hvr_browser_send_mouse(_browserHandle, HvrVrBrowserNative.MouseLeftDown, u, v, 0, 1);
-                }
-                else if (ptr.SelectUp && _wasLeftDownOnScreen)
-                {
-                    _wasLeftDownOnScreen = false;
-                    HvrVrBrowserNative.hvr_browser_send_mouse(_browserHandle, HvrVrBrowserNative.MouseLeftUp, u, v, 0, 0);
-                }
+                int leftHeld = _clickStabilizer.IsPressed ? 1 : 0;
 
                 // 100% Native Right-Click forwarded cleanly to WebView2!
                 if (ptr.IsRightClickNative)
@@ -933,19 +940,17 @@ namespace HvrApps.VrHome.Browser
 
         private void ReleaseScreenMouseButtonsIfNeeded(HvrPointerState ptr)
         {
-            if (_wasLeftDownOnScreen && !ptr.SelectHeld)
+            if (_clickStabilizer.ReleaseOffSurface(ptr.SelectHeld, out float upU, out float upV, out bool hadHover))
             {
-                _wasLeftDownOnScreen = false;
-                HvrVrBrowserNative.hvr_browser_send_mouse(_browserHandle, HvrVrBrowserNative.MouseLeftUp, Mathf.Clamp01(_lastSentU), Mathf.Clamp01(_lastSentV), 0, 0);
+                HvrVrBrowserNative.hvr_browser_send_mouse(_browserHandle, HvrVrBrowserNative.MouseLeftUp, upU, upV, 0, 0);
             }
             if (_wasRightDownOnScreen && !ptr.SecondaryHeld)
             {
                 _wasRightDownOnScreen = false;
-                HvrVrBrowserNative.hvr_browser_send_mouse(_browserHandle, HvrVrBrowserNative.MouseRightUp, Mathf.Clamp01(_lastSentU), Mathf.Clamp01(_lastSentV), 0, 0);
+                HvrVrBrowserNative.hvr_browser_send_mouse(_browserHandle, HvrVrBrowserNative.MouseRightUp, Mathf.Clamp01(_clickStabilizer.LastSentU), Mathf.Clamp01(_clickStabilizer.LastSentV), 0, 0);
             }
-            if (_wasHoveringScreen)
+            if (hadHover)
             {
-                _wasHoveringScreen = false;
                 HvrVrBrowserNative.hvr_browser_send_mouse(_browserHandle, HvrVrBrowserNative.MouseLeave, 0f, 0f, 0, 0);
             }
         }

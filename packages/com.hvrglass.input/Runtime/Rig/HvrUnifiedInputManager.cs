@@ -680,8 +680,9 @@ namespace HvrGlass.Input
             prevStickClick = stickClickHeld;
 
             // 兼容 3DoF 手柄把主点击映射在 primaryButton，6DoF 双手柄则将 A/X 键作为次级键（唤出/隐藏栏），B/Y 键唤醒眼镜语音
-            bool selectHeld = triggerBtn || triggerVal > 0.55f || (!actualSixDof && primaryBtnHeld);
-            if (selectHeld && triggerVal < 0.55f)
+            // Par-CG012 扳机/侧握为 4 档（0/0.25/0.50/0.75/1.00），>= 0.45f 配合运行时迟滞锁存让轻点快点也跟手
+            bool selectHeld = triggerBtn || triggerVal >= 0.45f || (!actualSixDof && primaryBtnHeld);
+            if (selectHeld && triggerVal < 0.45f)
             {
                 triggerVal = 1f;
             }
@@ -690,7 +691,7 @@ namespace HvrGlass.Input
             dev.TryGetFeatureValue(CommonUsages.grip, out gripVal);
             bool gripBtn = false;
             dev.TryGetFeatureValue(CommonUsages.gripButton, out gripBtn);
-            bool gripHeld = gripBtn || gripVal > 0.55f;
+            bool gripHeld = gripBtn || gripVal >= 0.45f;
 
             bool menuHeld = false;
             dev.TryGetFeatureValue(CommonUsages.menuButton, out menuHeld);
